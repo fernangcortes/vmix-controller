@@ -1,0 +1,112 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+<link rel="stylesheet" type="text/css" href="../jquery/themes/default/easyui.css">
+<link rel="stylesheet" type="text/css" href="../jquery/themes/icon.css">
+<link rel="stylesheet" type="text/css" href="../css/live.css" />
+<link rel="stylesheet" type="text/css" href="../css/style.css" />
+<link rel="stylesheet" type="text/css" href="../css/common.css" />
+<script type="text/javascript" src="../jquery/jquery.min.js"></script>
+<script type="text/javascript" src="../jquery/json.js"></script>
+<script type="text/javascript" src="../jquery/jquery.easyui.min.js"></script>
+<!--<script type="text/javascript" src="../jquery/locale/easyui-lang-zh_CN.js"></script>-->
+<script type="text/javascript" src="../js/hosturl.js"></script>
+<script type="text/javascript" src="../js/wfs.js"></script>
+<script type="text/javascript" src="../js/live.js"></script>
+<script type="text/javascript" src="../js/language.js"></script>
+<script type="text/javascript" src="../js/common.js"></script>
+</head>
+<body class="easyui-layout body" ondragstart="return false">
+<div data-options="region:'center', border:false" style="background:#000000;">
+	<video id="preview"  width="100%" height="100%" autoplay="autoplay">
+		<label id="jsVideoNotSupport" class="paramconfigtitle"></label>
+	</video>
+</div>
+<div data-options="region:'south', border:false" class="live_bottom">
+  <div class="live_bottom_left">
+    <div style="float:right; margin-right:5px;">
+      <table cellspacing="0" cellpadding="0" border="0">
+        <tr style="text-align:center" id="trToolbar">
+          <td><label id="laVoice"></label></td>
+          <td style="display:"><a id="voice" class="toolbar voice" href="javascript:void(0)" hidefocus></a></td>
+          <td><label id="laStream" class="margin_left_10"></label></td>
+          <td style="display:"><a id="streamType" class="toolbar mstream" href="javascript:void(0)" hidefocus></a></td>
+          <td><label id="laFull" class="margin_left_10"></label></td>
+          <td style="display:"><a id="full" class="toolbar full" href="javascript:void(0)" hidefocus></a></td>
+        </tr>
+      </table>
+    </div>
+  </div>
+</div>
+<div data-options="region:'east', border:false" class="divPtz">
+  <div class="head">
+    <label id="jsTabPtzTitle0" class="h3"></label>
+  </div>
+  <div id="rightpreview" style="display:block; background:#f7f7f7; float:left; width:100%">
+    <div id ="main_ptzbasectrl" class="ptzdiv" >
+      <table border="0" cellpadding="0" cellspacing="5" align="center">
+        <tr height="32">
+          <td><a id ="ptzLeftUp" style="display:" class="ptz tl" href="javascript:void(0)" hidefocus></a></td>
+          <td><a id="ptzUp" class="ptz tm" href="javascript:void(0)" hidefocus></a></td>
+          <td><a id="ptzRightUp" style="display:" class="ptz tr" href="javascript:void(0)" hidefocus></a></td>
+        </tr>
+        <tr height="32">
+          <td><a id="ptzLeft" class="ptz ml" href="javascript:void(0)" hidefocus></a></td>
+          <td><a id="ptzAutoId" style="display:" class="ptz mm" href="javascript:void(0)" hidefocus></a></td>
+          <td><a id="ptzRight" class="ptz mr" href="javascript:void(0)" hidefocus></a></td>
+        </tr>
+        <tr height="32">
+          <td><a id="ptzLeftDown" style="display:" class="ptz bl" href="javascript:void(0)" hidefocus></a></td>
+          <td><a id="ptzDown" class="ptz bm" href="javascript:void(0)" hidefocus></a></td>
+          <td><a id="ptzRightDown" style="display:" class="ptz br" href="javascript:void(0)" hidefocus></a></td>
+        </tr>
+        <tr>
+          <td colspan="3" align="center" style="padding:14 23 12 23; height:50px;"><div id="speedTip">
+              <div id="ptzSpeed" class="easyui-slider" data-options="min:0,max:100,step:1,showTip:true,value:'50'" style="width:130px; margin-top:30px;"></div>
+            </div></td>
+        </tr>
+      </table>
+    </div>
+    <div id="divFocusMode" class="ptzdiv" style="margin-left:-2px;">
+      <table border="0" cellpadding="0" cellspacing="5" align="center">
+        <tr height="32">
+          <td><label id="laFocusMode"/></td>
+          <td><input id="emAFMode" style="width:84px; height:20px; margin-left:2px;" /></td>
+        </tr>
+      </table>
+    </div>
+    <div class="ptzdiv" style="margin-left:-2px;" >
+      <table border="0" cellpadding="0" cellspacing="5" align="center">
+        <tr height="32">
+          <td><a id="ptzZoomIn" class="ptz add" style="margin-right:8px;" href="javascript:void(0)" hidefocus></a></td>
+          <td><a id="laZoom" class="ptz zoom" href="javascript:void(0)" hidefocus></a></td>
+          <td><a id="ptzZoomOut" class="ptz reduce"  style="margin-left:8px;"  href="javascript:void(0)" hidefocus></a></td>
+        </tr>
+        <tr id="trFocus" height="32">
+          <td><a id="ptzFocusIn" class="ptz add" style="margin-right:8px;" href="javascript:void(0)" hidefocus></a><a id="ptzFocusInDisable" class="ptz adddisable" style="margin-right:8px;" href="javascript:void(0)" hidefocus></a></td>
+          <td><a id="laFocus" class="ptz focus" href="javascript:void(0)" hidefocus></a></td>
+          <td><a id="ptzFocusOut" class="ptz reduce" style="margin-left:8px;" href="javascript:void(0)" hidefocus></a><a id="ptzFocusOutDisable" class="ptz reducedisable" style="margin-left:8px;" href="javascript:void(0)" hidefocus></a></td>
+        </tr>
+        <tr height="32" style="display:none">
+          <td><a id="ptzIrisPlus" class="ptz add" href="javascript:void(0)" hidefocus></a></td>
+          <td><a id="laIris" class="ptz iris" href="javascript:void(0)" hidefocus></a></td>
+          <td><a id="ptzIrisMinus" class="ptz reduce" href="javascript:void(0)" hidefocus></a></td>
+        </tr>
+      </table>
+    </div>
+    <div class="ptzdiv" style="float:left; margin-top:10px">
+      <table cellspacing="5" cellpadding="0" border="0" align="center">
+        <tr>
+          <td><label id="laPreset"></label></td>
+          <td><input id="presetNum" style="width:54px; height:20px;" /></td>
+          <td><a id="preset" href="#" class="trackbtn edit"></a></td>
+          <td><a id="preclear" href="#" class="trackbtn delete"></a></td>
+          <td><a id="prerun" href="#" class="trackbtn start"></a></td>
+        </tr>
+      </table>
+    </div>
+  </div>
+</div>
+</body>
+</html>

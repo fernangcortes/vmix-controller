@@ -1,0 +1,655 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+    <title>vMix Controller</title>
+    <link href="/stylesheet.css" rel="stylesheet" type="text/css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+</head>
+<body>
+<script src="/jquery.js" type="text/javascript"></script>
+<div class="menu">
+<a href="/"><img src="/buttons/?type=shortcuts" class="menuButton" alt="Shortcuts" /></a>
+<a href="/controller"><img src="/buttons/?type=controllerselected" class="menuButton" alt="Controller" /></a>
+<a href="/tally"><img src="/buttons/?type=tally" class="menuButton" alt="Tally" /></a>
+<a href="/titles"><img src="/buttons/?type=titles" class="menuButton" alt="Titles" /></a>
+<a href="/livelan" target="_blank"><img src="/buttons/?type=livelan" class="menuButton" alt="LiveLAN" /></a>
+</div>
+
+<div class="container">
+ <table>
+        <tr>
+            <td>
+                <div class="button">
+                <div class="buttonTextSmall">OUTPUT</div>
+                </div>
+
+            </td>
+                            <td>
+<div id="A1" class="button" title="1 ezcap U3 capture" onclick="javascript:controllerClickOneWay(this,'active','CutDirect','1','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">C1</div>
+</div>
+</td>
+<td>
+<div id="A2" class="button" title="2 Offline - Audio Line" onclick="javascript:controllerClickOneWay(this,'active','CutDirect','2','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">2</div>
+</div>
+</td>
+<td>
+<div id="A3" class="button" title="3 Offline - ENTRADA EXTRA 1" onclick="javascript:controllerClickOneWay(this,'active','CutDirect','3','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">3</div>
+</div>
+</td>
+<td>
+<div id="A4" class="button" title="4 VINHETAS UEG TV" onclick="javascript:controllerClickOneWay(this,'active','CutDirect','4','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">V4</div>
+</div>
+</td>
+<td>
+<div id="A5" class="button" title="5 Logo - UEG TV - variacoes_Versao Horizontal_Versao Horizontal.png" onclick="javascript:controllerClickOneWay(this,'active','CutDirect','5','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">I5</div>
+</div>
+</td>
+<td>
+<div id="A6" class="button" title="6 GC APRESENTADOR" onclick="javascript:controllerClickOneWay(this,'active','CutDirect','6','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">T6</div>
+</div>
+</td>
+<td>
+<div id="A7" class="button" title="7 GC CONVIDAD" onclick="javascript:controllerClickOneWay(this,'active','CutDirect','7','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">T7</div>
+</div>
+</td>
+<td>
+<div id="A8" class="button" title="8 TEXTOS OU AVISOS" onclick="javascript:controllerClickOneWay(this,'active','CutDirect','8','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">T8</div>
+</div>
+</td>
+<td>
+<div id="A9" class="button" title="9 CURTA E COMPARTILHE" onclick="javascript:controllerClickOneWay(this,'active','CutDirect','9','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">V9</div>
+</div>
+</td>
+<td>
+<div id="A10" class="button" title="10 vinhetasaberes_2025_V4.mp4" onclick="javascript:controllerClickOneWay(this,'active','CutDirect','10','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">V10</div>
+</div>
+</td>
+<td>
+<div id="A11" class="button" title="11 Virtual - RETORNO" onclick="javascript:controllerClickOneWay(this,'active','CutDirect','11','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">11</div>
+</div>
+</td>
+<td>
+<div id="A12" class="button" title="12 GC TEMA" onclick="javascript:controllerClickOneWay(this,'active','CutDirect','12','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">T12</div>
+</div>
+</td>
+<td>
+<div id="A13" class="button" title="13 Offline - cartela.png" onclick="javascript:controllerClickOneWay(this,'active','CutDirect','13','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">13</div>
+</div>
+</td>
+<td>
+<div id="A14" class="button" title="14 Clocks" onclick="javascript:controllerClickOneWay(this,'active','CutDirect','14','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">14</div>
+</div>
+</td>
+<td>
+<div id="A15" class="button" title="15 Ticker 2- Red Alpha.gtzip" onclick="javascript:controllerClickOneWay(this,'active','CutDirect','15','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">T15</div>
+</div>
+</td>
+<td>
+<div id="A16" class="button" title="16 Blank" onclick="javascript:controllerClickOneWay(this,'active','CutDirect','16','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">VS16</div>
+</div>
+</td>
+
+        </tr>
+        <tr>
+            <td>
+                <div class="button">
+                <div class="buttonTextSmall">PREVIEW</div>
+                </div>
+
+            </td>
+                            <td>
+<div id="P1" class="button" title="1 ezcap U3 capture" onclick="javascript:controllerClickOneWay(this,'preview','PreviewInput','1','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">C1</div>
+</div>
+</td>
+<td>
+<div id="P2" class="button" title="2 Offline - Audio Line" onclick="javascript:controllerClickOneWay(this,'preview','PreviewInput','2','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">2</div>
+</div>
+</td>
+<td>
+<div id="P3" class="button" title="3 Offline - ENTRADA EXTRA 1" onclick="javascript:controllerClickOneWay(this,'preview','PreviewInput','3','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">3</div>
+</div>
+</td>
+<td>
+<div id="P4" class="button" title="4 VINHETAS UEG TV" onclick="javascript:controllerClickOneWay(this,'preview','PreviewInput','4','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">V4</div>
+</div>
+</td>
+<td>
+<div id="P5" class="button" title="5 Logo - UEG TV - variacoes_Versao Horizontal_Versao Horizontal.png" onclick="javascript:controllerClickOneWay(this,'preview','PreviewInput','5','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">I5</div>
+</div>
+</td>
+<td>
+<div id="P6" class="button" title="6 GC APRESENTADOR" onclick="javascript:controllerClickOneWay(this,'preview','PreviewInput','6','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">T6</div>
+</div>
+</td>
+<td>
+<div id="P7" class="button" title="7 GC CONVIDAD" onclick="javascript:controllerClickOneWay(this,'preview','PreviewInput','7','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">T7</div>
+</div>
+</td>
+<td>
+<div id="P8" class="button" title="8 TEXTOS OU AVISOS" onclick="javascript:controllerClickOneWay(this,'preview','PreviewInput','8','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">T8</div>
+</div>
+</td>
+<td>
+<div id="P9" class="button" title="9 CURTA E COMPARTILHE" onclick="javascript:controllerClickOneWay(this,'preview','PreviewInput','9','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">V9</div>
+</div>
+</td>
+<td>
+<div id="P10" class="button" title="10 vinhetasaberes_2025_V4.mp4" onclick="javascript:controllerClickOneWay(this,'preview','PreviewInput','10','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">V10</div>
+</div>
+</td>
+<td>
+<div id="P11" class="button" title="11 Virtual - RETORNO" onclick="javascript:controllerClickOneWay(this,'preview','PreviewInput','11','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">11</div>
+</div>
+</td>
+<td>
+<div id="P12" class="button" title="12 GC TEMA" onclick="javascript:controllerClickOneWay(this,'preview','PreviewInput','12','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">T12</div>
+</div>
+</td>
+<td>
+<div id="P13" class="button" title="13 Offline - cartela.png" onclick="javascript:controllerClickOneWay(this,'preview','PreviewInput','13','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">13</div>
+</div>
+</td>
+<td>
+<div id="P14" class="button" title="14 Clocks" onclick="javascript:controllerClickOneWay(this,'preview','PreviewInput','14','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">14</div>
+</div>
+</td>
+<td>
+<div id="P15" class="button" title="15 Ticker 2- Red Alpha.gtzip" onclick="javascript:controllerClickOneWay(this,'preview','PreviewInput','15','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">T15</div>
+</div>
+</td>
+<td>
+<div id="P16" class="button" title="16 Blank" onclick="javascript:controllerClickOneWay(this,'preview','PreviewInput','16','blank');" style="background-image: url('/buttons/?type=blank');">
+<div class="buttonText">VS16</div>
+</div>
+</td>
+
+        </tr>
+        <tr>
+            <td>
+                <div class="buttonSmall">
+                <div class="buttonTextSmall">1</div>
+                </div>
+            </td>
+                            <td>
+<div id="O1V1" class="buttonSmall" title="1 ezcap U3 capture" onclick="javascript:controllerClick(this,'overlayselected1','OverlayInput1','1','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">C1</div>
+</div>
+</td>
+<td>
+<div id="O1V2" class="buttonSmall" title="2 Offline - Audio Line" onclick="javascript:controllerClick(this,'overlayselected1','OverlayInput1','2','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">2</div>
+</div>
+</td>
+<td>
+<div id="O1V3" class="buttonSmall" title="3 Offline - ENTRADA EXTRA 1" onclick="javascript:controllerClick(this,'overlayselected1','OverlayInput1','3','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">3</div>
+</div>
+</td>
+<td>
+<div id="O1V4" class="buttonSmall" title="4 VINHETAS UEG TV" onclick="javascript:controllerClick(this,'overlayselected1','OverlayInput1','4','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">V4</div>
+</div>
+</td>
+<td>
+<div id="O1V5" class="buttonSmall" title="5 Logo - UEG TV - variacoes_Versao Horizontal_Versao Horizontal.png" onclick="javascript:controllerClick(this,'overlayselected1','OverlayInput1','5','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">I5</div>
+</div>
+</td>
+<td>
+<div id="O1V6" class="buttonSmall" title="6 GC APRESENTADOR" onclick="javascript:controllerClick(this,'overlayselected1','OverlayInput1','6','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T6</div>
+</div>
+</td>
+<td>
+<div id="O1V7" class="buttonSmall" title="7 GC CONVIDAD" onclick="javascript:controllerClick(this,'overlayselected1','OverlayInput1','7','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T7</div>
+</div>
+</td>
+<td>
+<div id="O1V8" class="buttonSmall" title="8 TEXTOS OU AVISOS" onclick="javascript:controllerClick(this,'overlayselected1','OverlayInput1','8','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T8</div>
+</div>
+</td>
+<td>
+<div id="O1V9" class="buttonSmall" title="9 CURTA E COMPARTILHE" onclick="javascript:controllerClick(this,'overlayselected1','OverlayInput1','9','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">V9</div>
+</div>
+</td>
+<td>
+<div id="O1V10" class="buttonSmall" title="10 vinhetasaberes_2025_V4.mp4" onclick="javascript:controllerClick(this,'overlayselected1','OverlayInput1','10','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">V10</div>
+</div>
+</td>
+<td>
+<div id="O1V11" class="buttonSmall" title="11 Virtual - RETORNO" onclick="javascript:controllerClick(this,'overlayselected1','OverlayInput1','11','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">11</div>
+</div>
+</td>
+<td>
+<div id="O1V12" class="buttonSmall" title="12 GC TEMA" onclick="javascript:controllerClick(this,'overlayselected1','OverlayInput1','12','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T12</div>
+</div>
+</td>
+<td>
+<div id="O1V13" class="buttonSmall" title="13 Offline - cartela.png" onclick="javascript:controllerClick(this,'overlayselected1','OverlayInput1','13','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">13</div>
+</div>
+</td>
+<td>
+<div id="O1V14" class="buttonSmall" title="14 Clocks" onclick="javascript:controllerClick(this,'overlayselected1','OverlayInput1','14','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">14</div>
+</div>
+</td>
+<td>
+<div id="O1V15" class="buttonSmall" title="15 Ticker 2- Red Alpha.gtzip" onclick="javascript:controllerClick(this,'overlayselected1','OverlayInput1','15','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T15</div>
+</div>
+</td>
+<td>
+<div id="O1V16" class="buttonSmall" title="16 Blank" onclick="javascript:controllerClick(this,'overlayselected1','OverlayInput1','16','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">VS16</div>
+</div>
+</td>
+
+        </tr>
+        <tr>
+            <td>
+                <div class="buttonSmall">
+                <div class="buttonTextSmall">2</div>
+                </div>
+
+            </td>
+                            <td>
+<div id="O2V1" class="buttonSmall" title="1 ezcap U3 capture" onclick="javascript:controllerClick(this,'overlayselected2','OverlayInput2','1','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">C1</div>
+</div>
+</td>
+<td>
+<div id="O2V2" class="buttonSmall" title="2 Offline - Audio Line" onclick="javascript:controllerClick(this,'overlayselected2','OverlayInput2','2','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">2</div>
+</div>
+</td>
+<td>
+<div id="O2V3" class="buttonSmall" title="3 Offline - ENTRADA EXTRA 1" onclick="javascript:controllerClick(this,'overlayselected2','OverlayInput2','3','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">3</div>
+</div>
+</td>
+<td>
+<div id="O2V4" class="buttonSmall" title="4 VINHETAS UEG TV" onclick="javascript:controllerClick(this,'overlayselected2','OverlayInput2','4','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">V4</div>
+</div>
+</td>
+<td>
+<div id="O2V5" class="buttonSmall" title="5 Logo - UEG TV - variacoes_Versao Horizontal_Versao Horizontal.png" onclick="javascript:controllerClick(this,'overlayselected2','OverlayInput2','5','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">I5</div>
+</div>
+</td>
+<td>
+<div id="O2V6" class="buttonSmall" title="6 GC APRESENTADOR" onclick="javascript:controllerClick(this,'overlayselected2','OverlayInput2','6','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T6</div>
+</div>
+</td>
+<td>
+<div id="O2V7" class="buttonSmall" title="7 GC CONVIDAD" onclick="javascript:controllerClick(this,'overlayselected2','OverlayInput2','7','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T7</div>
+</div>
+</td>
+<td>
+<div id="O2V8" class="buttonSmall" title="8 TEXTOS OU AVISOS" onclick="javascript:controllerClick(this,'overlayselected2','OverlayInput2','8','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T8</div>
+</div>
+</td>
+<td>
+<div id="O2V9" class="buttonSmall" title="9 CURTA E COMPARTILHE" onclick="javascript:controllerClick(this,'overlayselected2','OverlayInput2','9','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">V9</div>
+</div>
+</td>
+<td>
+<div id="O2V10" class="buttonSmall" title="10 vinhetasaberes_2025_V4.mp4" onclick="javascript:controllerClick(this,'overlayselected2','OverlayInput2','10','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">V10</div>
+</div>
+</td>
+<td>
+<div id="O2V11" class="buttonSmall" title="11 Virtual - RETORNO" onclick="javascript:controllerClick(this,'overlayselected2','OverlayInput2','11','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">11</div>
+</div>
+</td>
+<td>
+<div id="O2V12" class="buttonSmall" title="12 GC TEMA" onclick="javascript:controllerClick(this,'overlayselected2','OverlayInput2','12','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T12</div>
+</div>
+</td>
+<td>
+<div id="O2V13" class="buttonSmall" title="13 Offline - cartela.png" onclick="javascript:controllerClick(this,'overlayselected2','OverlayInput2','13','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">13</div>
+</div>
+</td>
+<td>
+<div id="O2V14" class="buttonSmall" title="14 Clocks" onclick="javascript:controllerClick(this,'overlayselected2','OverlayInput2','14','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">14</div>
+</div>
+</td>
+<td>
+<div id="O2V15" class="buttonSmall" title="15 Ticker 2- Red Alpha.gtzip" onclick="javascript:controllerClick(this,'overlayselected2','OverlayInput2','15','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T15</div>
+</div>
+</td>
+<td>
+<div id="O2V16" class="buttonSmall" title="16 Blank" onclick="javascript:controllerClick(this,'overlayselected2','OverlayInput2','16','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">VS16</div>
+</div>
+</td>
+
+        </tr>
+        <tr>
+            <td>
+                <div class="buttonSmall">
+                <div class="buttonTextSmall">3</div>
+                </div>
+
+            </td>
+                            <td>
+<div id="O3V1" class="buttonSmall" title="1 ezcap U3 capture" onclick="javascript:controllerClick(this,'overlayselected3','OverlayInput3','1','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">C1</div>
+</div>
+</td>
+<td>
+<div id="O3V2" class="buttonSmall" title="2 Offline - Audio Line" onclick="javascript:controllerClick(this,'overlayselected3','OverlayInput3','2','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">2</div>
+</div>
+</td>
+<td>
+<div id="O3V3" class="buttonSmall" title="3 Offline - ENTRADA EXTRA 1" onclick="javascript:controllerClick(this,'overlayselected3','OverlayInput3','3','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">3</div>
+</div>
+</td>
+<td>
+<div id="O3V4" class="buttonSmall" title="4 VINHETAS UEG TV" onclick="javascript:controllerClick(this,'overlayselected3','OverlayInput3','4','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">V4</div>
+</div>
+</td>
+<td>
+<div id="O3V5" class="buttonSmall" title="5 Logo - UEG TV - variacoes_Versao Horizontal_Versao Horizontal.png" onclick="javascript:controllerClick(this,'overlayselected3','OverlayInput3','5','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">I5</div>
+</div>
+</td>
+<td>
+<div id="O3V6" class="buttonSmall" title="6 GC APRESENTADOR" onclick="javascript:controllerClick(this,'overlayselected3','OverlayInput3','6','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T6</div>
+</div>
+</td>
+<td>
+<div id="O3V7" class="buttonSmall" title="7 GC CONVIDAD" onclick="javascript:controllerClick(this,'overlayselected3','OverlayInput3','7','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T7</div>
+</div>
+</td>
+<td>
+<div id="O3V8" class="buttonSmall" title="8 TEXTOS OU AVISOS" onclick="javascript:controllerClick(this,'overlayselected3','OverlayInput3','8','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T8</div>
+</div>
+</td>
+<td>
+<div id="O3V9" class="buttonSmall" title="9 CURTA E COMPARTILHE" onclick="javascript:controllerClick(this,'overlayselected3','OverlayInput3','9','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">V9</div>
+</div>
+</td>
+<td>
+<div id="O3V10" class="buttonSmall" title="10 vinhetasaberes_2025_V4.mp4" onclick="javascript:controllerClick(this,'overlayselected3','OverlayInput3','10','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">V10</div>
+</div>
+</td>
+<td>
+<div id="O3V11" class="buttonSmall" title="11 Virtual - RETORNO" onclick="javascript:controllerClick(this,'overlayselected3','OverlayInput3','11','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">11</div>
+</div>
+</td>
+<td>
+<div id="O3V12" class="buttonSmall" title="12 GC TEMA" onclick="javascript:controllerClick(this,'overlayselected3','OverlayInput3','12','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T12</div>
+</div>
+</td>
+<td>
+<div id="O3V13" class="buttonSmall" title="13 Offline - cartela.png" onclick="javascript:controllerClick(this,'overlayselected3','OverlayInput3','13','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">13</div>
+</div>
+</td>
+<td>
+<div id="O3V14" class="buttonSmall" title="14 Clocks" onclick="javascript:controllerClick(this,'overlayselected3','OverlayInput3','14','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">14</div>
+</div>
+</td>
+<td>
+<div id="O3V15" class="buttonSmall" title="15 Ticker 2- Red Alpha.gtzip" onclick="javascript:controllerClick(this,'overlayselected3','OverlayInput3','15','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T15</div>
+</div>
+</td>
+<td>
+<div id="O3V16" class="buttonSmall" title="16 Blank" onclick="javascript:controllerClick(this,'overlayselected3','OverlayInput3','16','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">VS16</div>
+</div>
+</td>
+
+        </tr>
+        <tr>
+            <td>
+                <div class="buttonSmall">
+                <div class="buttonTextSmall">4</div>
+                </div>
+             </td>
+                            <td>
+<div id="O4V1" class="buttonSmall" title="1 ezcap U3 capture" onclick="javascript:controllerClick(this,'overlayselected4','OverlayInput4','1','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">C1</div>
+</div>
+</td>
+<td>
+<div id="O4V2" class="buttonSmall" title="2 Offline - Audio Line" onclick="javascript:controllerClick(this,'overlayselected4','OverlayInput4','2','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">2</div>
+</div>
+</td>
+<td>
+<div id="O4V3" class="buttonSmall" title="3 Offline - ENTRADA EXTRA 1" onclick="javascript:controllerClick(this,'overlayselected4','OverlayInput4','3','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">3</div>
+</div>
+</td>
+<td>
+<div id="O4V4" class="buttonSmall" title="4 VINHETAS UEG TV" onclick="javascript:controllerClick(this,'overlayselected4','OverlayInput4','4','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">V4</div>
+</div>
+</td>
+<td>
+<div id="O4V5" class="buttonSmall" title="5 Logo - UEG TV - variacoes_Versao Horizontal_Versao Horizontal.png" onclick="javascript:controllerClick(this,'overlayselected4','OverlayInput4','5','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">I5</div>
+</div>
+</td>
+<td>
+<div id="O4V6" class="buttonSmall" title="6 GC APRESENTADOR" onclick="javascript:controllerClick(this,'overlayselected4','OverlayInput4','6','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T6</div>
+</div>
+</td>
+<td>
+<div id="O4V7" class="buttonSmall" title="7 GC CONVIDAD" onclick="javascript:controllerClick(this,'overlayselected4','OverlayInput4','7','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T7</div>
+</div>
+</td>
+<td>
+<div id="O4V8" class="buttonSmall" title="8 TEXTOS OU AVISOS" onclick="javascript:controllerClick(this,'overlayselected4','OverlayInput4','8','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T8</div>
+</div>
+</td>
+<td>
+<div id="O4V9" class="buttonSmall" title="9 CURTA E COMPARTILHE" onclick="javascript:controllerClick(this,'overlayselected4','OverlayInput4','9','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">V9</div>
+</div>
+</td>
+<td>
+<div id="O4V10" class="buttonSmall" title="10 vinhetasaberes_2025_V4.mp4" onclick="javascript:controllerClick(this,'overlayselected4','OverlayInput4','10','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">V10</div>
+</div>
+</td>
+<td>
+<div id="O4V11" class="buttonSmall" title="11 Virtual - RETORNO" onclick="javascript:controllerClick(this,'overlayselected4','OverlayInput4','11','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">11</div>
+</div>
+</td>
+<td>
+<div id="O4V12" class="buttonSmall" title="12 GC TEMA" onclick="javascript:controllerClick(this,'overlayselected4','OverlayInput4','12','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T12</div>
+</div>
+</td>
+<td>
+<div id="O4V13" class="buttonSmall" title="13 Offline - cartela.png" onclick="javascript:controllerClick(this,'overlayselected4','OverlayInput4','13','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">13</div>
+</div>
+</td>
+<td>
+<div id="O4V14" class="buttonSmall" title="14 Clocks" onclick="javascript:controllerClick(this,'overlayselected4','OverlayInput4','14','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">14</div>
+</div>
+</td>
+<td>
+<div id="O4V15" class="buttonSmall" title="15 Ticker 2- Red Alpha.gtzip" onclick="javascript:controllerClick(this,'overlayselected4','OverlayInput4','15','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">T15</div>
+</div>
+</td>
+<td>
+<div id="O4V16" class="buttonSmall" title="16 Blank" onclick="javascript:controllerClick(this,'overlayselected4','OverlayInput4','16','overlaynormal');" style="background-image: url('/buttons/?type=overlaynormal');">
+<div class="overlayText">VS16</div>
+</div>
+</td>
+
+        </tr>
+    </table>
+           <div class="transitionContainer">
+
+                    <div id="quickplay" class="transitionButton" onclick="javascript:controllerTransition(this,'QuickPlay','0');">
+                    <div class="transitionButtonText">
+                    Quick Play
+                    </div>
+                    </div>
+
+                    <div id="cut"  class="transitionButton" onclick="javascript:controllerTransition(this,'Cut','0');">
+                    <div class="transitionButtonText">
+                    Cut
+                    </div>
+                    </div>
+
+                    <div id="transition1"  class="transitionButton" onclick="javascript:controllerTransition(this,'Transition1','0');">
+                    <div class="transitionButtonText">
+                    Fade
+                    </div>
+                    </div>
+
+                    <div id="transition2"  class="transitionButton" onclick="javascript:controllerTransition(this,'Transition2','0');">
+                    <div class="transitionButtonText">
+                    Merge
+                    </div>
+                    </div>
+
+                    <div id="transition3"  class="transitionButton" onclick="javascript:controllerTransition(this,'Transition3','0');">
+                    <div class="transitionButtonText">
+                    Wipe
+                    </div>
+                    </div>
+
+                    <div id="transition4"  class="transitionButton" onclick="javascript:controllerTransition(this,'Transition4','0');">
+                    <div class="transitionButtonText">
+                    CubeZoom
+                    </div>
+                    </div>
+
+                    <div id="fadetoblack" class="transitionButton" onclick="javascript:controllerToggleFTB(this);">
+                    <div class="transitionButtonText">
+                    FTB
+                    </div>
+                    </div>
+
+                    </div>
+</div>
+<script type="text/javascript">
+    function controllerToggle(elm, type, original) {
+        var divs = document.getElementsByTagName("div");
+        for (var i = 0; i < divs.length; i++) {
+            if (divs[i].id != elm.id) {
+                if (divs[i].style.backgroundImage.indexOf(type) != -1) {
+                    divs[i].style.backgroundImage = "url('/buttons/?type=" + original + "')";
+                }
+            }
+        }
+        controllerToggleSingle(elm, type, original);
+    }
+    function controllerToggleSingle(elm, type, original) {
+        if (elm.style.backgroundImage.indexOf(type) == -1) {
+            elm.style.backgroundImage = "url('/buttons/?type=" + type + "')";
+        } else {
+            elm.style.backgroundImage = "url('/buttons/?type=" + original + "')";
+        }
+    }
+    function controllerToggleFTB(elm) {
+        controllerToggleSingle(elm, 'transitionftb', 'transitionnormal');
+        $.ajax("/api/?function=FadeToBlack");
+    }
+    function controllerTransition(elm, func, inp) {
+        controllerSet(elm, 'transitionselected');
+        window.setTimeout(function () {
+            controllerSet(elm, 'transitionnormal');
+        }, 250);
+        $.ajax("/api/?function=" + func + "&input=" + inp);
+    }
+    function controllerSet(elm, type) {
+        if (elm.style.backgroundImage.indexOf(type) == -1) {
+            elm.style.backgroundImage = "url('/buttons/?type=" + type + "')";
+        }
+    }
+    function controllerSetById(id, type) {
+        controllerSet(document.getElementById(id), type);
+    }
+    function controllerClick(elm, typ, func, inp, orig) {
+        controllerToggle(elm, typ, orig); 
+        $.ajax("/api/?function=" + func + "&input=" + inp);
+    }
+    function controllerClickOneWay(elm, typ, func, inp, orig) {
+        if (elm.style.backgroundImage.indexOf(typ) == -1) {
+            controllerClick(elm, typ, func, inp, orig);
+        }
+    }
+    function controllerUpdate() {
+            $.getScript("/controllerupdate/");
+    }
+    $.getScript("/controllerupdate/?refresh=1");
+    window.setInterval(controllerUpdate, 500);    
+</script>
+   
+</body>
+</html>

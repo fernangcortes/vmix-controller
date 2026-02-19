@@ -1,0 +1,43 @@
+﻿<!DOCTYPE>
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+<title></title>
+<link rel="stylesheet" type="text/css" href="../jquery/themes/default/easyui.css">
+<link rel="stylesheet" type="text/css" href="../jquery/themes/icon.css">
+<link rel="stylesheet" type="text/css" href="../css/login.css" />
+<script type="text/javascript" src="../jquery/jquery.min.js"></script>
+<script type="text/javascript" src="../js/jquery.cookie.js"></script>
+<script type="text/javascript" src="../jquery/json.js"></script>
+<script type="text/javascript" src="../jquery/jquery.easyui.min.js"></script>
+<!--<script type="text/javascript" src="../jquery/locale/easyui-lang-zh_CN.js"></script>-->
+<script type="text/javascript" src="../js/login.js"></script>
+<script type="text/javascript" src="../js/language.js"></script>
+</head>
+<body class="linen" onLoad="pageload()" ondragstart="return false">
+<div id="loginContent">
+  <div align="center" class="login">
+    <table cellpadding="6" cellspacing="6">
+      <tr>
+	  	<td><label id="lausername" class="lable"></label></td>
+        <td><input id='edtUserName' class="lgtextbox name"></td>
+      </tr>
+      <tr>
+	  <td><label id="lapassword" class="lable"></label></td>
+        <td><input id='edtPassword' class="lgtextbox name" type="password"></td>
+      </tr>
+      <tr>
+	  	<td></td>
+        <td><a href="#" id="login" class="lgtextbox name">
+          </a> </td>
+      </tr>
+    </table>
+  </div>
+  <div align="right" class="language">
+	<!--<input id="LanguageSelect" class="lgtextbox sellan" />-->
+	<span><a id="simplifiedchinese" href="#">ç®ä½ä¸­æ</a> |<a id="traditionalchinese" href="#">ç¹ä½ä¸­æ</a> | <a id="english" href="#">English</a></span>
+  </div>
+</div>
+</body>
+</html>
+
