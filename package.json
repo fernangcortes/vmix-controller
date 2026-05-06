@@ -21,6 +21,7 @@
     "react-dom": "^18.2.0",
     "react-grid-layout": "^2.2.2",
     "react-rnd": "^10.5.2",
+    "react-xarrows": "^2.0.2",
     "xml2js": "^0.6.2"
   },
   "devDependencies": {

@@ -1,2 +1,4 @@
 PyATEMMax
 requests
+uvicorn
+starlette

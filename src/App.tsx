@@ -6,6 +6,15 @@ import { VMIX_COMMANDS, getCommandCategories, getCommandsByCategory } from './li
 import { Settings, Plus, Layout, Type, MousePointer2, Save, Upload, Edit, Trash2, Video } from 'lucide-react';
 import { PreviewWidget } from './components/PreviewWidget';
 import PTZWidget from './components/PTZWidget';
+import { ButtonWidget } from './components/ButtonWidget';
+import { TitleListWidget } from './components/TitleListWidget';
+import { LabelWidget } from './components/LabelWidget';
+import { GroupWidget } from './components/GroupWidget';
+import { TimelineWidget } from './components/TimelineWidget';
+import { Widget, WidgetType } from './types';
+import { getPositionStyle } from './utils/styles';
+import Xarrow from 'react-xarrows';
+
 
 // --- Error Boundary ---
 class ErrorBoundary extends Component<{ children: React.ReactNode }, { hasError: boolean, error: any }> {
@@ -47,20 +56,7 @@ class ErrorBoundary extends Component<{ children: React.ReactNode }, { hasError:
 }
 
 // Initialize controller logic
-const vmix = new VmixController();
-
-// Types
-type WidgetType = 'button' | 'fader' | 'label' | 'timer' | 'video-input' | 'ptz';
-
-interface Widget {
-  i: string;
-  type: WidgetType;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  props: any;
-}
+export const vmix = new VmixController();
 
 function AppContent() {
   // --- State Definitions ---
@@ -75,6 +71,12 @@ function AppContent() {
   const [widgets, setWidgets] = useState<Widget[]>([]);
   const [selectedWidgetIds, setSelectedWidgetIds] = useState<string[]>([]);
   const [selectionBox, setSelectionBox] = useState<{ x: number, y: number, w: number, h: number, startX: number, startY: number } | null>(null);
+
+  // Connection Drawing State -> Timeline Phase 1.7
+  const [drawingArrowFrom, setDrawingArrowFrom] = useState<string | null>(null);
+  const [arrowMousePos, setArrowMousePos] = useState({ x: 0, y: 0 });
+  const [showNodes, setShowNodes] = useState(true);
+  const [hoveredNode, setHoveredNode] = useState<string | null>(null);
 
   // History State
   const [history, setHistory] = useState<Widget[][]>([]);
@@ -95,6 +97,9 @@ function AppContent() {
 
   // Window Width for Responsive Scaling
   const [windowWidth, setWindowWidth] = useState<number>(window.innerWidth);
+
+  // Transition Editing State
+  const [editingTransitionFor, setEditingTransitionFor] = useState<{ sourceId: string, targetId: string } | null>(null);
 
   // Image Editor State
   const [showImageEditor, setShowImageEditor] = useState(false);
@@ -385,9 +390,6 @@ function AppContent() {
         }
       } else {
         const initial: Widget[] = [
-          { name: 'Timer', type: 'timer', w: 2, h: 1, showTally: false },
-          { name: 'Label', type: 'label', w: 2, h: 1, showTally: false },
-          { name: 'PTZ Cam', type: 'ptz', w: 3, h: 4, showTally: false }, // [NEW]
           { i: '1', type: 'label', x: 20, y: 20, w: 200, h: 40, props: { text: 'My Control Panel', fontSize: 20, background: '#333' } }
         ];
         setWidgets(initial);
@@ -416,7 +418,6 @@ function AppContent() {
       case 'Audio':
       case 'AudioFile':
         return '#8e24aa'; // Purple 600
-      case 'VirtualSet':
       case 'VirtualSet':
         return '#43a047'; // Green 600
       case 'Colour':
@@ -879,6 +880,12 @@ function AppContent() {
     } else if (type === 'preview') {
       newWidget.props = { inputKey: inputs[0]?.key || '', refreshRate: 1000, zIndex: 1 };
       newWidget.w = 160; newWidget.h = 90; // 16:9 ratio
+    } else if (type === 'group') {
+      newWidget.props = { label: 'AREA', background: 'rgba(255, 255, 255, 0.05)', borderWidth: 2, borderColor: '#555', borderStyle: 'dashed', zIndex: 0 };
+      newWidget.w = 400; newWidget.h = 300;
+    } else if (type === 'timeline') {
+      newWidget.props = { label: 'TIMELINE', background: 'rgba(0, 0, 0, 0.4)', borderWidth: 2, borderColor: '#ff9800', borderStyle: 'solid', zIndex: 0, currentStep: 0 };
+      newWidget.w = 300; newWidget.h = 400;
     }
 
     // Stack below
@@ -925,379 +932,7 @@ function AppContent() {
 
   // --- Widget Components ---
 
-  // Helper function to convert position names to CSS styles
-  const getPositionStyle = (position: string): React.CSSProperties => {
-    const styles: Record<string, React.CSSProperties> = {
-      'top-left': { top: '4px', left: '4px' },
-      'top-center': { top: '4px', left: '50%', transform: 'translateX(-50%)' },
-      'top-right': { top: '4px', right: '4px' },
-      'center-left': { top: '50%', left: '4px', transform: 'translateY(-50%)' },
-      'center': { top: '50%', left: '50%', transform: 'translate(-50%, -50%)' },
-      'center-right': { top: '50%', right: '4px', transform: 'translateY(-50%)' },
-      'bottom-left': { bottom: '4px', left: '4px' },
-      'bottom-center': { bottom: '4px', left: '50%', transform: 'translateX(-50%)' },
-      'bottom-right': { bottom: '4px', right: '4px' }
-    };
-    return styles[position] || styles['center'];
-  };
-
-  const ButtonWidget = ({ w, editMode, onAction, inputs, atemState }: { w: Widget, editMode: boolean, onAction: (cmd: string, p: any, o?: any) => void, inputs: VmixInput[], atemState: { connected: boolean, program: number | null, preview: number | null } }) => {
-    // Determine Tally State
-    let tallyColor = w.props.background || '#444';
-    let overlayState = [false, false, false, false];
-    let previewOverlayState = [false, false, false, false];
-    let isProgram = false;
-    let isPreview = false;
-    let isGlobalOverlay = false;
-    let globalOverlayActive = false;
-    let globalOverlayPreview = false;
-
-    // A. Global Overlay Button Check (OverlayInput1..4)
-    let globalOvlIdx = -1;
-    if (w.props.command && w.props.command.startsWith('OverlayInput')) {
-      // Extract ID
-      const ovlIdx = parseInt(w.props.command.replace('OverlayInput', ''));
-      if (!isNaN(ovlIdx) && ovlIdx >= 1 && ovlIdx <= 4) {
-        globalOvlIdx = ovlIdx;
-        // Check if ANY input is active on this overlay (Program)
-        const activeInput = inputs.find(i => i.overlays[ovlIdx - 1]);
-        // Check if ANY input is active on this overlay (Preview)
-        const previewInput = inputs.find(i => i.previewOverlays && i.previewOverlays[ovlIdx - 1]);
-
-        if (activeInput) {
-          isGlobalOverlay = true;
-          globalOverlayActive = true;
-          tallyColor = '#d32f2f'; // Red (Active)
-        } else if (previewInput) {
-          isGlobalOverlay = true;
-          globalOverlayActive = true; // Still "active" in a sense, but distinct color override
-          globalOverlayPreview = true;
-          tallyColor = '#388e3c'; // Green (Preview)
-        } else {
-          // Logic for Global Buttons: Default Grey
-          if (!w.props.params?.Input) {
-            isGlobalOverlay = true;
-            tallyColor = '#444'; // Grey Default
-          }
-        }
-      }
-    }
-
-    if (w.props.params?.Input) {
-      const inputId = parseInt(w.props.params.Input);
-      const command = w.props.command || '';
-      const isAtemCommand = command === 'AtemCut' || command === 'AtemPreview' || command === 'HybridCut';
-
-      // For ATEM commands, check ATEM state FIRST
-      if (isAtemCommand && atemState.connected) {
-        // Coerce to string for safe comparison
-        const pgmStr = String(atemState.program);
-        const pvwStr = String(atemState.preview);
-        const inputStr = String(inputId);
-
-        // ATEM Program Check (Red)
-        if ((command === 'AtemCut' || command === 'HybridCut') && pgmStr === inputStr) {
-          tallyColor = '#d32f2f'; isProgram = true;
-        }
-        // ATEM Preview Check (Green)
-        else if (pvwStr === inputStr) {
-          tallyColor = '#388e3c'; isPreview = true;
-        }
-
-        // Debug Tally (Throttle this if possible, otherwise it spams)
-        // if (isAtemCommand && (pgmStr === inputStr || pvwStr === inputStr)) {
-        // console.log(`[Tally] matched: cmd=${command} id=${inputId} pgm=${pgmStr} pvw=${pvwStr}`);
-        // }
-      } else {
-        // For non-ATEM commands, try vMix
-        const vmixInput = inputs.find(i => i.key === w.props.params.Input);
-
-        if (vmixInput) {
-          if (vmixInput.active) { tallyColor = '#d32f2f'; isProgram = true; } // Program = Red
-          else if (vmixInput.preview) { tallyColor = '#388e3c'; isPreview = true; } // Preview = Green
-          overlayState = vmixInput.overlays;
-          previewOverlayState = vmixInput.previewOverlays || [false, false, false, false];
-        }
-      }
-    }
-
-    const handleMouseDown = (e: React.MouseEvent, type: 'main' | 'overlay', overlayIdx?: number) => {
-      if (editMode) return;
-
-      // Right Click (2)
-      if (e.button === 2) {
-        e.preventDefault();
-        if (type === 'main') {
-          if (w.props.params?.Input) {
-            const cmd = w.props.command || '';
-            if (cmd.startsWith('Atem')) {
-              if (onAction) onAction('AtemPreview', { Input: w.props.params.Input });
-            } else {
-              vmix.send('PreviewInput', { Input: w.props.params.Input });
-              if (cmd === 'HybridCut') {
-                // Use AtemInput if defined, else fallback to Input
-                const atemInput = w.props.params?.AtemInput || w.props.params?.Input;
-                if (onAction) onAction('AtemPreview', { Input: atemInput });
-              }
-            }
-          } else if (globalOvlIdx !== -1) {
-            // Global Overlay Button Right Click -> Remove from Preview
-            const previewInput = inputs.find(i => i.previewOverlays && i.previewOverlays[globalOvlIdx - 1]);
-            if (previewInput) {
-              vmix.send(`PreviewOverlayInput${globalOvlIdx}`, { Input: previewInput.key });
-            }
-          }
-        }
-        else if (type === 'overlay' && typeof overlayIdx === 'number' && w.props.params?.Input) {
-          // Overlay Strip Right Click -> Try to toggle Preview Overlay
-          vmix.send(`PreviewOverlayInput${overlayIdx}`, { Input: w.props.params.Input });
-        }
-        return;
-      }
-
-      // Left Click (0) -> Action
-      if (e.button === 0) {
-        if (type === 'overlay' && typeof overlayIdx === 'number') {
-          if (w.props.params?.Input) {
-            vmix.send(`OverlayInput${overlayIdx}`, { Input: w.props.params.Input });
-          }
-        } else {
-          // Main Button Action (or Global Overlay Toggle)
-          // Main Button Action (or Global Overlay Toggle)
-          onAction(w.props.command, w.props.params, w.props.options);
-        }
-      }
-    };
-
-    // Calculate borderRadius based on shape prop
-    const getBorderRadius = () => {
-      switch (w.props.shape) {
-        case 'rectangle': return '0px';
-        case 'circle': return '50%';
-        case 'rounded':
-        default: return '8px';
-      }
-    };
-
-    return (
-      <div
-        style={{
-          width: '100%', height: '100%', position: 'relative', display: 'flex', flexDirection: 'column',
-          background: '#111', borderRadius: getBorderRadius(), overflow: 'hidden', boxShadow: '0 2px 4px rgba(0,0,0,0.5)'
-        }}
-        onContextMenu={(e) => e.preventDefault()}
-      >
-        {/* MAIN BUTTON */}
-        <button
-          style={{
-            flex: 1, width: '100%',
-            position: 'relative',
-            background: w.props.backgroundImage ? 'transparent' : tallyColor,
-            color: w.props.color || '#fff',
-            // Border from image editor OR tally indicator
-            border: (w.props.borderWidth || 0) > 0
-              ? `${w.props.borderWidth}px ${w.props.borderStyle || 'solid'} ${w.props.borderColor || '#fff'}`
-              : 'none',
-            // BoxShadow: tally indicator OR custom effects
-            boxShadow: [
-              isProgram ? 'inset 0 0 0 3px #ff5252' : (isPreview ? 'inset 0 0 0 3px #69f0ae' : ''),
-              (w.props.glowSize || 0) > 0 ? `0 0 ${w.props.glowSize}px ${w.props.glowColor || '#0ff'}` : '',
-              (w.props.shadowX || w.props.shadowY || w.props.shadowBlur) ? `${w.props.shadowX || 0}px ${w.props.shadowY || 0}px ${w.props.shadowBlur || 0}px ${w.props.shadowColor || 'rgba(0,0,0,0.5)'}` : ''
-            ].filter(Boolean).join(', ') || 'none',
-            fontSize: (w.props.fontSize || 12) + 'px', fontWeight: 'bold', letterSpacing: '0.5px',
-            cursor: editMode ? 'grab' : 'pointer',
-            pointerEvents: editMode ? 'none' : 'auto',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            padding: '2px', whiteSpace: 'nowrap', textShadow: '0 1px 2px rgba(0,0,0,0.8)',
-            transition: 'background 0.1s',
-            overflow: 'hidden',
-            borderRadius: w.props.shape === 'circle' ? '50%' : (w.props.shape === 'rectangle' ? '4px' : '8px')
-          }}
-          onMouseDown={(e) => handleMouseDown(e, 'main')}
-          title={w.props.label}
-        >
-          {/* Background Image Layer */}
-          {w.props.backgroundImage && (
-            <div style={{
-              position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-              backgroundImage: `url(${w.props.backgroundImage})`,
-              backgroundSize: w.props.imageSize || 'cover',
-              backgroundPosition: w.props.imagePosition || 'center',
-              backgroundRepeat: 'no-repeat',
-              transform: `rotate(${w.props.rotation || 0}deg) scaleX(${w.props.flipH ? -1 : 1}) scaleY(${w.props.flipV ? -1 : 1})`,
-              filter: [
-                w.props.imageGrayscale ? 'grayscale(100%)' : '',
-                w.props.imageBlur ? `blur(${w.props.imageBlur}px)` : '',
-                w.props.imageBrightness && w.props.imageBrightness !== 100 ? `brightness(${w.props.imageBrightness}%)` : '',
-                w.props.imageContrast && w.props.imageContrast !== 100 ? `contrast(${w.props.imageContrast}%)` : '',
-                w.props.saturation && w.props.saturation !== 100 ? `saturate(${w.props.saturation}%)` : '',
-                w.props.hueRotate ? `hue-rotate(${w.props.hueRotate}deg)` : ''
-              ].filter(Boolean).join(' ') || 'none',
-              opacity: (w.props.opacity ?? 100) / 100
-            }} />
-          )}
-          {/* Color Overlay Layer */}
-          {w.props.backgroundImage && w.props.imageOverlayColor && (w.props.imageOverlayOpacity ?? 0) > 0 && (
-            <div style={{
-              position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-              background: w.props.imageOverlayColor,
-              opacity: (w.props.imageOverlayOpacity ?? 0) / 100
-            }} />
-          )}
-          {/* Icon Overlay */}
-          {w.props.iconOverlay && (
-            <div style={{
-              position: 'absolute',
-              ...getPositionStyle(w.props.iconPosition || 'top-right'),
-              fontSize: (w.props.iconSize || 16) + 'px',
-              textShadow: '0 1px 2px rgba(0,0,0,0.8)',
-              zIndex: 2
-            }}>
-              {w.props.iconOverlay}
-            </div>
-          )}
-          {/* Text Overlay (from editor) */}
-          {w.props.textOverlay && (
-            <div style={{
-              position: 'absolute',
-              ...getPositionStyle(w.props.textPosition || 'bottom-center'),
-              color: w.props.textOverlayColor || '#fff',
-              fontSize: (w.props.textOverlaySize || 10) + 'px',
-              fontWeight: 'bold',
-              textShadow: '0 1px 2px rgba(0,0,0,0.9)',
-              zIndex: 2
-            }}>
-              {w.props.textOverlay}
-            </div>
-          )}
-          {/* Tally Overlay (when image is set) */}
-          {w.props.backgroundImage && (isProgram || isPreview) && (
-            <div style={{
-              position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-              background: isProgram ? '#d32f2f' : '#388e3c',
-              opacity: 0.5
-            }} />
-          )}
-          {/* Label */}
-          <span style={{ position: 'relative', zIndex: 1 }}>{w.props.label}</span>
-        </button>
-
-        {/* OVERLAY STRIP (1-4) - Fixed Height */}
-        {/* OVERLAY STRIP (1-4) - Fixed Height */}
-        {(w.props.showOverlays !== false) && (
-          <div style={{
-            height: '24px', display: 'flex', borderTop: '1px solid #222', background: '#1a1a1a',
-            pointerEvents: editMode ? 'none' : 'auto'
-          }}>
-            {[1, 2, 3, 4].map((idx) => {
-              const isPgm = overlayState[idx - 1];
-              const isPvw = previewOverlayState[idx - 1];
-
-              // Color Logic
-              let bg = '#2a2a2a';
-              let fg = '#666';
-              if (isPgm) { bg = '#d32f2f'; fg = '#fff'; } // Active Red
-              else if (isPvw) { bg = '#388e3c'; fg = '#fff'; } // Preview Green
-
-              return (
-                <div
-                  key={idx}
-                  onMouseDown={(e) => { e.stopPropagation(); handleMouseDown(e, 'overlay', idx); }}
-                  style={{
-                    flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    fontSize: '10px', fontWeight: 'bold', borderRight: idx < 4 ? '1px solid #333' : 'none',
-                    background: bg, color: fg, cursor: 'pointer', transition: 'background 0.1s'
-                  }}
-                  title={`Overlay ${idx} (Left: Toggle PGM, Right: Toggle PVW)`}
-                >
-                  {idx}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {/* PREVIEW STRIP (PREV) - Fixed Height */}
-        {w.props.showPreview && (
-          <div style={{
-            height: '24px', display: 'flex', borderTop: '1px solid #222', background: '#1a1a1a',
-            pointerEvents: editMode ? 'none' : 'auto'
-          }}>
-            <button
-              onMouseDown={(e) => {
-                e.stopPropagation();
-                // Force Preview logic: behave like Right Click on Main but explicitly
-                if (w.props.params?.Input) {
-                  // Check ATEM or vMix
-                  if (w.props.command?.startsWith('Atem')) {
-                    if (onAction) onAction('AtemPreview', { Input: w.props.params.Input });
-                  } else {
-                    vmix.send('PreviewInput', { Input: w.props.params.Input });
-                    if (w.props.command === 'HybridCut') {
-                      const atemInput = w.props.params?.AtemInput || w.props.params?.Input;
-                      if (onAction) onAction('AtemPreview', { Input: atemInput });
-                    }
-                  }
-                }
-              }}
-              style={{
-                flex: 1, background: isPreview ? '#388e3c' : '#2a2a2a', color: '#fff', border: 'none',
-                fontSize: '10px', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center'
-              }}
-            >
-              PREV
-            </button>
-          </div>
-        )}
-
-      </div>
-    );
-  };
-
-  const TitleListWidget = ({ w, editMode, inputs, onAction }: { w: Widget, editMode: boolean, inputs: VmixInput[], onAction: (cmd: string, p: any, o?: any) => void }) => {
-    const input = inputs.find(i => i.key === w.props.inputKey);
-
-    return (
-      <div style={{
-        width: '100%', height: '100%', position: 'relative', background: '#1a1a1a',
-        borderRadius: '4px', border: '1px solid #444', overflow: 'hidden', display: 'flex', flexDirection: 'column',
-        pointerEvents: editMode ? 'none' : 'auto'
-      }}>
-        <div style={{ padding: '2px', background: '#333', fontSize: '10px', color: '#ccc', whiteSpace: 'nowrap', overflow: 'hidden' }}>
-          TITLE: {input?.shortTitle || 'Select Input'}
-        </div>
-        <div style={{ flex: 1, overflowY: 'auto', padding: '2px', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(80px, 1fr))', gap: '2px' }}>
-          {[...Array(10)].map((_, i) => (
-            <button
-              key={i}
-              className="vmix-btn"
-              style={{ fontSize: '10px', background: '#222', color: '#fff', border: '1px solid #444', height: '20px' }}
-              onMouseDown={(e) => {
-                if (!editMode && input) {
-                  e.stopPropagation();
-                  vmix.send('DataSourceSelectRow', { Input: input.key, Value: i });
-                  vmix.send('SelectIndex', { Input: input.key, Value: i + 1 });
-                }
-              }}
-            >
-              {w.props.labels?.[i] || `Row ${i + 1}`}
-            </button>
-          ))}
-        </div>
-      </div>
-    );
-  };
-
-  const LabelWidget = ({ w, editMode }: { w: Widget, editMode: boolean }) => (
-    <div style={{
-      width: '100%', height: '100%', position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center',
-      background: w.props.background, color: w.props.color || '#fff', fontSize: `${w.props.fontSize || 16}px`,
-      whiteSpace: 'nowrap', overflow: 'hidden',
-      pointerEvents: editMode ? 'none' : 'auto'
-    }}>
-      {w.props.text}
-    </div>
-  );
+  // --- Widget Renderers ---
 
 
   // --- Widget Renderers ---
@@ -1320,7 +955,16 @@ function AppContent() {
 
 
 
-  const handleMouseUp = () => {
+  const handleMouseUp = (e?: React.MouseEvent) => {
+    if (drawingArrowFrom) {
+      if (hoveredNode && hoveredNode !== drawingArrowFrom) {
+        // Set the connection
+        setWidgetDate(drawingArrowFrom, 'nextWidgetId', hoveredNode);
+        setWidgetDate(hoveredNode, 'prevWidgetId', drawingArrowFrom);
+      }
+      setDrawingArrowFrom(null);
+    }
+
     if (selectionBox) {
       const selected = widgets.filter(w => {
         return (
@@ -1340,11 +984,16 @@ function AppContent() {
 
 
   const handleMouseMove = (e: React.MouseEvent) => {
+    const parent = e.currentTarget as HTMLElement;
+    const rect = parent.getBoundingClientRect();
+    const currentX = e.clientX - rect.left + parent.scrollLeft;
+    const currentY = e.clientY - rect.top + parent.scrollTop;
+
+    if (drawingArrowFrom) {
+      setArrowMousePos({ x: currentX, y: currentY });
+    }
+
     if (selectionBox) {
-      const parent = e.currentTarget as HTMLElement;
-      const rect = parent.getBoundingClientRect();
-      const currentX = e.clientX - rect.left + parent.scrollLeft;
-      const currentY = e.clientY - rect.top + parent.scrollTop;
 
       setSelectionBox(prev => {
         if (!prev) return null;
@@ -1368,11 +1017,13 @@ function AppContent() {
 
   // --- Widget Rendering ---
   const renderWidget = (w: Widget) => {
-    if (w.type === 'button') return <ButtonWidget w={w} editMode={editMode} onAction={handleAction} inputs={inputs} atemState={atemState} />;
-    if (w.type === 'titleList') return <TitleListWidget w={w} editMode={editMode} inputs={inputs} onAction={handleAction} />;
+    if (w.type === 'button') return <ButtonWidget w={w} editMode={editMode} onAction={handleAction} inputs={inputs} atemState={atemState} vmix={vmix} />;
+    if (w.type === 'titleList') return <TitleListWidget w={w} editMode={editMode} inputs={inputs} onAction={handleAction} vmix={vmix} />;
     if (w.type === 'label') return <LabelWidget w={w} editMode={editMode} />;
     if (w.type === 'ptz') return <div style={{ width: '100%', height: '100%', overflow: 'hidden' }}><PTZWidget id={w.i} /></div>;
     if (w.type === 'preview') return <PreviewWidget w={w} vmix={vmix} onAction={handleAction} inputs={inputs} atemState={atemState} />;
+    if (w.type === 'group') return <GroupWidget w={w} editMode={editMode} updateWidget={updateWidget} />;
+    if (w.type === 'timeline') return <TimelineWidget w={w} allWidgets={widgets} editMode={editMode} updateWidget={updateWidget} onAction={handleAction} />;
     return null;
   };
 
@@ -1421,12 +1072,33 @@ function AppContent() {
         {editMode && (
           <>
             <div style={{ width: '1px', height: '20px', background: '#444', margin: '0 10px' }} />
-            <button className="tool-btn" onClick={() => addWidget('button')}><Plus size={14} /> Btn</button>
-            <button className="tool-btn" onClick={() => addWidget('label')}><Type size={14} /> Lbl</button>
-            <button className="tool-btn" onClick={() => addWidget('timer')}>Timer</button>
-            <button className="tool-btn" onClick={() => addWidget('ptz')}>PTZ Cam</button>
-            <button className="tool-btn" onClick={() => addWidget('preview')}>Preview</button>
-            <button className="tool-btn" onClick={() => addWidget('titleList')}>Title List</button>
+            <button className="tool-btn" onClick={() => setShowNodes(!showNodes)} style={{ color: showNodes ? '#ff9800' : '#888' }}>
+              Nodes {showNodes ? 'ON' : 'OFF'}
+            </button>
+            <div style={{ width: '1px', height: '20px', background: '#444', margin: '0 10px' }} />
+            <select
+              title="Add a new Widget to the canvas"
+              style={{
+                background: '#333', color: '#fff', border: '1px solid #555', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', outline: 'none'
+              }}
+              value=""
+              onChange={(e) => {
+                if (e.target.value) {
+                  addWidget(e.target.value as any);
+                  e.target.value = ''; // Reset selection
+                }
+              }}
+            >
+              <option value="" disabled>+ Add Widget...</option>
+              <option value="button">🕹️ Button</option>
+              <option value="label">📝 Label</option>
+              <option value="group">🗂️ Group Area</option>
+              <option value="timeline">⏱️ Timeline</option>
+              <option value="timer">⏳ Timer</option>
+              <option value="ptz">🎥 PTZ Camera</option>
+              <option value="preview">📺 Preview</option>
+              <option value="titleList">📋 Title List</option>
+            </select>
             <div style={{ width: '1px', height: '20px', background: '#444', margin: '0 10px' }} />
 
             {/* History Tools */}
@@ -1592,35 +1264,87 @@ function AppContent() {
 
 
         {/* EDIT MODE: Absolute positioning with Rnd for drag/resize */}
-        {editMode && widgets.map(w => {
+        {editMode && widgets.filter(w => {
+          if (w.props.attachedTo) {
+            const parentGroup = widgets.find(g => g.i === w.props.attachedTo && g.type === 'group');
+            if (parentGroup && (w.props.layer || 1) !== (parentGroup.props.currentLayer || 1)) return false;
+          }
+          return true;
+        }).map(w => {
           const isSelected = selectedWidgetIds.includes(w.i);
           return (
             <Rnd
               key={w.i}
+              id={w.i}
               size={{ width: w.w, height: w.h }}
               position={{ x: w.x, y: w.y }}
               lockAspectRatio={!isCtrlDown}
+              cancel=".node-target"
               onDrag={(_e, d) => {
+                const dx = d.deltaX;
+                const dy = d.deltaY;
                 if (isSelected && selectedWidgetIds.length > 1) {
-                  const dx = d.deltaX;
-                  const dy = d.deltaY;
                   setWidgets(prevWidgets => prevWidgets.map(widget => {
-                    if (selectedWidgetIds.includes(widget.i)) {
+                    if (selectedWidgetIds.includes(widget.i) || prevWidgets.some(p => selectedWidgetIds.includes(p.i) && widget.props?.attachedTo === p.i)) {
                       return { ...widget, x: widget.x + dx, y: widget.y + dy };
                     }
                     return widget;
                   }));
                 } else {
-                  updateWidget(w.i, { x: d.x, y: d.y });
+                  setWidgets(prevWidgets => prevWidgets.map(widget => {
+                    if (widget.i === w.i) {
+                      return { ...widget, x: d.x, y: d.y };
+                    }
+                    if (widget.props?.attachedTo === w.i) {
+                      return { ...widget, x: widget.x + dx, y: widget.y + dy };
+                    }
+                    return widget;
+                  }));
                 }
               }}
               onDragStop={(_e, d) => {
                 logUserAction('DRAG_WIDGET', { id: w.i, finalX: d.x, finalY: d.y });
-                if (isSelected && selectedWidgetIds.length > 1) {
-                  saveLayout(widgets);
-                } else {
-                  updateWidget(w.i, { x: d.x, y: d.y });
-                }
+                setWidgets(prev => {
+                  let next = prev;
+                  const isMulti = isSelected && selectedWidgetIds.length > 1;
+
+                  if (!isMulti) {
+                    next = prev.map(widget => {
+                      if (widget.i === w.i) return { ...widget, x: d.x, y: d.y };
+                      return widget;
+                    });
+                  }
+
+                  // Auto-attach logic for all dragged widgets
+                  const draggedIds = isMulti ? selectedWidgetIds : [w.i];
+
+                  draggedIds.forEach(id => {
+                    const draggedW = next.find(x => x.i === id);
+                    if (draggedW && draggedW.type !== 'group') {
+                      const centerX = draggedW.x + (draggedW.w / 2);
+                      const centerY = draggedW.y + (draggedW.h / 2);
+                      const intersectingGroup = next.find(g =>
+                        (g.type === 'group' || g.type === 'timeline') &&
+                        centerX >= g.x && centerX <= g.x + g.w &&
+                        centerY >= g.y && centerY <= g.y + g.h
+                      );
+
+                      if (intersectingGroup) {
+                        if (draggedW.props?.attachedTo !== intersectingGroup.i) {
+                          next = next.map(x => x.i === id ? { ...x, props: { ...x.props, attachedTo: intersectingGroup.i, layer: intersectingGroup.props.currentLayer || 1 } } : x);
+                        }
+                      } else if (draggedW.props?.attachedTo) {
+                        const wasAttachedToGroup = next.find(g => (g.type === 'group' || g.type === 'timeline') && g.i === draggedW.props.attachedTo);
+                        if (wasAttachedToGroup) {
+                          next = next.map(x => x.i === id ? { ...x, props: { ...x.props, attachedTo: '' } } : x);
+                        }
+                      }
+                    }
+                  });
+
+                  saveLayout(next);
+                  return next;
+                });
               }}
               onResizeStop={(_e, direction, ref, _delta, position) => {
                 const dw = parseInt(ref.style.width) - w.w;
@@ -1677,6 +1401,44 @@ function AppContent() {
                     <button onClick={() => removeWidget(w.i)} style={{ background: '#f44336', border: 'none', color: '#fff', width: '20px', height: '20px', cursor: 'pointer' }}>X</button>
                   </div>
                 )}
+
+                {/* Connection Nodes (Xarrows targets) */}
+                {editMode && showNodes && w.type !== 'group' && w.type !== 'timeline' && (
+                  <>
+                    <div
+                      id={`node-left-${w.i}`}
+                      className="node-target"
+                      style={{ position: 'absolute', top: '50%', left: -8, width: 16, height: 16, borderRadius: '50%', background: '#ff9800', transform: 'translateY(-50%)', zIndex: 101, cursor: 'crosshair', pointerEvents: 'auto', border: '2px solid #222', boxShadow: hoveredNode === w.i ? '0 0 10px #ff9800' : 'none' }}
+                      onMouseEnter={() => setHoveredNode(w.i)}
+                      onMouseLeave={() => setHoveredNode(null)}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        const p = e.currentTarget.parentElement?.parentElement;
+                        if (w.props.prevWidgetId) {
+                          // If they click left node, maybe they want to sever the connection or redraw
+                          setWidgetDate(w.i, 'prevWidgetId', null);
+                          // Sever the source's nextWidgetId too
+                          const source = widgets.find(sw => sw.i === w.props.prevWidgetId);
+                          if (source) setWidgetDate(source.i, 'nextWidgetId', null);
+                        } else {
+                          // Start drawing from left? Usually draw from right to left
+                          setDrawingArrowFrom(w.i);
+                        }
+                      }}
+                    />
+                    <div
+                      id={`node-right-${w.i}`}
+                      className="node-target"
+                      style={{ position: 'absolute', top: '50%', right: -8, width: 16, height: 16, borderRadius: '50%', background: '#2196f3', transform: 'translateY(-50%)', zIndex: 101, cursor: 'crosshair', pointerEvents: 'auto', border: '2px solid #222', boxShadow: hoveredNode === w.i ? '0 0 10px #2196f3' : 'none' }}
+                      onMouseEnter={() => setHoveredNode(w.i)}
+                      onMouseLeave={() => setHoveredNode(null)}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        setDrawingArrowFrom(w.i);
+                      }}
+                    />
+                  </>
+                )}
               </div>
             </Rnd>
           );
@@ -1703,17 +1465,26 @@ function AppContent() {
                 marginBottom: scaleFactor < 1 ? `-${(1 - scaleFactor) * 100}%` : 0
               }}
             >
-              {widgets.map(w => (
+              {widgets.filter(w => {
+                if (w.props.attachedTo) {
+                  const parentGroup = widgets.find(g => g.i === w.props.attachedTo && g.type === 'group');
+                  if (parentGroup && (w.props.layer || 1) !== (parentGroup.props.currentLayer || 1)) return false;
+                }
+                return true;
+              }).map(w => (
                 <div
                   key={w.i}
+                  id={w.i}
                   style={{
                     position: 'absolute',
                     left: w.x,
                     top: w.y,
                     width: w.w,
                     height: w.h,
-                    zIndex: w.props.zIndex || 1
+                    zIndex: w.props.zIndex || 1,
+                    pointerEvents: (w.type === 'group' || w.type === 'timeline') ? 'none' : 'auto'
                   }}
+                  title={w.props.tooltip || ''}
                 >
                   {renderWidget(w)}
                 </div>
@@ -1723,6 +1494,95 @@ function AppContent() {
         })()}
 
       </div>
+
+      {/* Dummy element for drawing arrow to mouse */}
+      {drawingArrowFrom && (
+        <div id="arrow-mouse-target" style={{ position: 'absolute', left: arrowMousePos.x, top: arrowMousePos.y, width: 1, height: 1, pointerEvents: 'none', zIndex: -1 }}></div>
+      )}
+
+      {/* Draw active arrow when connecting */}
+      {drawingArrowFrom && (
+        <Xarrow
+          start={`node-right-${drawingArrowFrom}`}
+          end="arrow-mouse-target"
+          color="#2196f3"
+          strokeWidth={3}
+          dashness={{ strokeLen: 10, nonStrokeLen: 5, animation: -2 }}
+          path="smooth"
+          headSize={5}
+          showHead={true}
+          passProps={{ style: { pointerEvents: 'none' } }}
+          divContainerStyle={{ pointerEvents: 'none' }}
+          SVGcanvasStyle={{ pointerEvents: 'none' }}
+        />
+      )}
+
+      {/* Transition Editing Popover */}
+      {editingTransitionFor && (
+        <div className="modal-overlay" onClick={() => setEditingTransitionFor(null)}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ width: '300px' }}>
+            <h3 className="modal-title">Configure Transition</h3>
+            {(() => {
+              const sourceWidget = widgets.find(w => w.i === editingTransitionFor.sourceId);
+              if (!sourceWidget) return null;
+
+              return (
+                <>
+                  <div className="field-group">
+                    <label>Transition Type</label>
+                    <select
+                      className="input-lg"
+                      value={sourceWidget.props.transitionType || 'Cut'}
+                      onChange={e => setWidgetDate(sourceWidget.i, 'transitionType', e.target.value)}
+                    >
+                      <option value="Cut">Cut</option>
+                      <option value="Fade">Fade</option>
+                      <option value="Zoom">Zoom</option>
+                      <option value="Wipe">Wipe</option>
+                      <option value="Slide">Slide</option>
+                      <option value="Fly">Fly</option>
+                      <option value="CrossZoom">CrossZoom</option>
+                      <option value="FlyRotate">FlyRotate</option>
+                      <option value="Cube">Cube</option>
+                      <option value="CubeZoom">CubeZoom</option>
+                      <option value="VerticalWipe">VerticalWipe</option>
+                      <option value="VerticalSlide">VerticalSlide</option>
+                      <option value="Merge">Merge</option>
+                      <option value="WipeReverse">WipeReverse</option>
+                      <option value="SlideReverse">SlideReverse</option>
+                    </select>
+                  </div>
+                  <div className="field-group">
+                    <label>Duration (ms)</label>
+                    <input
+                      type="number"
+                      className="input-lg"
+                      value={sourceWidget.props.transitionTime || 0}
+                      onChange={e => setWidgetDate(sourceWidget.i, 'transitionTime', parseInt(e.target.value) || 0)}
+                      placeholder="0 for default"
+                    />
+                  </div>
+
+                  <div style={{ marginTop: '20px', display: 'flex', gap: '10px' }}>
+                    <button className="tool-btn" onClick={() => setEditingTransitionFor(null)} style={{ flex: 1, justifyContent: 'center' }}>Done</button>
+                    <button className="tool-btn red" onClick={() => {
+                      if (confirm('Delete transition link?')) {
+                        const updated = widgets.map(x => {
+                          if (x.i === editingTransitionFor.sourceId) return { ...x, props: { ...x.props, nextWidgetId: null } };
+                          if (x.i === editingTransitionFor.targetId) return { ...x, props: { ...x.props, prevWidgetId: null } };
+                          return x;
+                        });
+                        saveLayout(updated);
+                        setEditingTransitionFor(null);
+                      }
+                    }}>Delete Link</button>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
 
       {/* Selection Box */}
       {selectionBox && (
@@ -1737,6 +1597,73 @@ function AppContent() {
           pointerEvents: 'none',
           zIndex: 9999
         }} />
+      )}
+
+      {/* Transition Editing Popover */}
+      {editingTransitionFor && (
+        <div className="modal-overlay" onClick={() => setEditingTransitionFor(null)}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ width: '300px' }}>
+            <h3 className="modal-title">Configure Transition</h3>
+            {(() => {
+              const sourceWidget = widgets.find(w => w.i === editingTransitionFor.sourceId);
+              if (!sourceWidget) return null;
+
+              return (
+                <>
+                  <div className="field-group">
+                    <label>Transition Type</label>
+                    <select
+                      className="input-lg"
+                      value={sourceWidget.props.transitionType || 'Cut'}
+                      onChange={e => setWidgetDate(sourceWidget.i, 'transitionType', e.target.value)}
+                    >
+                      <option value="Cut">Cut</option>
+                      <option value="Fade">Fade</option>
+                      <option value="Zoom">Zoom</option>
+                      <option value="Wipe">Wipe</option>
+                      <option value="Slide">Slide</option>
+                      <option value="Fly">Fly</option>
+                      <option value="CrossZoom">CrossZoom</option>
+                      <option value="FlyRotate">FlyRotate</option>
+                      <option value="Cube">Cube</option>
+                      <option value="CubeZoom">CubeZoom</option>
+                      <option value="VerticalWipe">VerticalWipe</option>
+                      <option value="VerticalSlide">VerticalSlide</option>
+                      <option value="Merge">Merge</option>
+                      <option value="WipeReverse">WipeReverse</option>
+                      <option value="SlideReverse">SlideReverse</option>
+                    </select>
+                  </div>
+                  <div className="field-group">
+                    <label>Duration (ms)</label>
+                    <input
+                      type="number"
+                      className="input-lg"
+                      value={sourceWidget.props.transitionTime || 0}
+                      onChange={e => setWidgetDate(sourceWidget.i, 'transitionTime', parseInt(e.target.value) || 0)}
+                      placeholder="0 for default"
+                    />
+                  </div>
+
+                  <div style={{ marginTop: '20px', display: 'flex', gap: '10px' }}>
+                    <button className="tool-btn" onClick={() => setEditingTransitionFor(null)} style={{ flex: 1, justifyContent: 'center' }}>Done</button>
+                    <button className="tool-btn red" onClick={() => {
+                      if (confirm('Delete transition link?')) {
+                        const updated = widgets.map(x => {
+                          if (x.i === editingTransitionFor.sourceId) return { ...x, props: { ...x.props, nextWidgetId: null } };
+                          if (x.i === editingTransitionFor.targetId) return { ...x, props: { ...x.props, prevWidgetId: null } };
+                          return x;
+                        });
+                        saveLayout(updated);
+                        setEditingTransitionFor(null);
+                      }
+                    }}>Delete Link</button>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        </div>
       )}
 
       {/* Settings Modal */}
@@ -1786,10 +1713,106 @@ function AppContent() {
                   </div>
                 )}
 
-                <div className="field-group">
-                  <label>Label</label>
-                  <input className="input-lg" value={builderProps.label || ''} onChange={e => setBuilderProps({ ...builderProps, label: e.target.value })} placeholder="Button Label" />
-                </div>
+                {selectedWidgetIds.length === 1 && widgets.find(w => w.i === selectedWidgetIds[0])?.type === 'label' ? (
+                  <>
+                    <div className="field-group">
+                      <label>Text Content</label>
+                      <textarea
+                        className="input-lg"
+                        value={builderProps.text || ''}
+                        onChange={e => setBuilderProps({ ...builderProps, text: e.target.value })}
+                        placeholder="Your text here..."
+                        rows={3}
+                        style={{ fontFamily: 'inherit' }}
+                      />
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '15px' }}>
+                      <div>
+                        <label style={{ fontSize: '0.8rem', color: '#aaa', display: 'block', marginBottom: '5px' }}>Font Size</label>
+                        <input type="number" className="input-lg" value={builderProps.fontSize || 16} onChange={e => setBuilderProps({ ...builderProps, fontSize: parseInt(e.target.value) })} />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: '0.8rem', color: '#aaa', display: 'block', marginBottom: '5px' }}>Alignment</label>
+                        <select className="input-lg" value={builderProps.textAlign || 'center'} onChange={e => setBuilderProps({ ...builderProps, textAlign: e.target.value })}>
+                          <option value="left">Left</option>
+                          <option value="center">Center</option>
+                          <option value="right">Right</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '15px' }}>
+                      <div>
+                        <label style={{ fontSize: '0.8rem', color: '#aaa', display: 'block', marginBottom: '5px' }}>Weight</label>
+                        <select className="input-lg" value={builderProps.fontWeight || 'normal'} onChange={e => setBuilderProps({ ...builderProps, fontWeight: e.target.value })}>
+                          <option value="normal">Normal</option>
+                          <option value="bold">Bold</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={{ fontSize: '0.8rem', color: '#aaa', display: 'block', marginBottom: '5px' }}>Style</label>
+                        <select className="input-lg" value={builderProps.fontStyle || 'normal'} onChange={e => setBuilderProps({ ...builderProps, fontStyle: e.target.value })}>
+                          <option value="normal">Normal</option>
+                          <option value="italic">Italic</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="field-group">
+                      <label>Font Family</label>
+                      <select className="input-lg" value={builderProps.fontFamily || 'inherit'} onChange={e => setBuilderProps({ ...builderProps, fontFamily: e.target.value })}>
+                        <option value="inherit">Default (Inter)</option>
+                        <option value="Arial, sans-serif">Arial</option>
+                        <option value="'Courier New', Courier, monospace">Courier New</option>
+                        <option value="'Times New Roman', Times, serif">Times New Roman</option>
+                        <option value="'Trebuchet MS', sans-serif">Trebuchet MS</option>
+                        <option value="'Comic Sans MS', cursive">Comic Sans MS</option>
+                      </select>
+                    </div>
+                  </>
+                ) : (
+                  <div className="field-group">
+                    <label>Label</label>
+                    <input className="input-lg" value={builderProps.label || ''} onChange={e => setBuilderProps({ ...builderProps, label: e.target.value })} placeholder="Button Label" />
+                  </div>
+                )}
+
+                {/* --- GROUPING AND LAYERS --- */}
+                {(() => {
+                  const selW = widgets.find(w => selectedWidgetIds.length === 1 && w.i === selectedWidgetIds[0]);
+                  if (!selW) return null;
+                  if (selW.type === 'group') {
+                    return (
+                      <div className="field-group" style={{ background: '#1a1a1a', padding: '10px', borderRadius: '4px', border: '1px solid #333' }}>
+                        <label>Number of Layers (Pages)</label>
+                        <input type="number" className="input-lg" value={builderProps.layers || 1} onChange={e => setBuilderProps({ ...builderProps, layers: parseInt(e.target.value) })} min={1} max={10} />
+                      </div>
+                    );
+                  } else {
+                    return (
+                      <div style={{ background: '#1a1a1a', padding: '10px', borderRadius: '4px', border: '1px solid #333', marginBottom: '15px' }}>
+                        <div className="field-group" style={{ marginBottom: builderProps.attachedTo ? '10px' : '0' }}>
+                          <label style={{ color: '#00e5ff' }}>Attach to Area / Group</label>
+                          <select className="input-lg" value={builderProps.attachedTo || ''} onChange={e => setBuilderProps({ ...builderProps, attachedTo: e.target.value })}>
+                            <option value="">None</option>
+                            {widgets.filter(w => w.type === 'button' || w.type === 'group' || w.type === 'timeline').map(b => (
+                              <option key={b.i} value={b.i}>[{b.type.toUpperCase()}] {b.props.label || b.i}</option>
+                            ))}
+                          </select>
+                        </div>
+                        {builderProps.attachedTo && widgets.find(g => g.i === builderProps.attachedTo)?.type === 'group' && (
+                          <div className="field-group" style={{ marginBottom: 0 }}>
+                            <label style={{ color: '#ffeb3b' }}>Visible on Layer</label>
+                            <select className="input-lg" value={builderProps.layer || 1} onChange={e => setBuilderProps({ ...builderProps, layer: parseInt(e.target.value) })}>
+                              {Array.from({ length: widgets.find(g => g.i === builderProps.attachedTo)?.props.layers || 1 }).map((_, idx) => (
+                                <option key={idx + 1} value={idx + 1}>Layer {idx + 1}</option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+                })()}
+
                 <div className="field-group">
                   <label>Background Color</label>
                   <div style={{ display: 'flex', gap: '10px' }}>
@@ -1800,149 +1823,153 @@ function AppContent() {
                   </div>
                 </div>
 
-                {/* --- ACTION --- */}
-                <div className="section-title">Action</div>
-                <div className="field-group">
-                  <label>Command Category</label>
-                  <select
-                    className="input-lg"
-                    onChange={e => setBuilderProps({ ...builderProps, _category: e.target.value, command: '' })}
-                    value={builderProps._category || VMIX_COMMANDS.find(c => c.name === builderProps.command)?.category || ''}
-                  >
-                    <option value="">Select Category</option>
-                    {getCommandCategories().map(cat => (
-                      <option key={cat} value={cat}>{cat}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="field-group">
-                  <label>Command</label>
-                  <select
-                    className="input-lg"
-                    value={builderProps.command}
-                    onChange={e => setBuilderProps({ ...builderProps, command: e.target.value, params: {} })}
-                  >
-                    <option value="">Select Command</option>
-                    {getCommandsByCategory(builderProps._category || VMIX_COMMANDS.find(c => c.name === builderProps.command)?.category || '').map(cmd => (
-                      <option key={cmd.name} value={cmd.name}>{cmd.name}</option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Command Params */}
-                {(() => {
-                  const cmd = VMIX_COMMANDS.find(c => c.name === builderProps.command);
-                  if (cmd && cmd.params.length) {
-                    return (
-                      <div style={{ background: '#252525', padding: '15px', borderRadius: '8px', border: '1px solid #333', marginBottom: '15px' }}>
-                        {cmd.params.map(p => (
-                          <div key={p.name} className="field-group" style={{ marginBottom: '10px' }}>
-                            <label style={{ color: '#aaa', fontSize: '0.8rem' }}>{p.name}</label>
-                            {p.name === 'Input' ? (
-                              <select
-                                className="input-lg"
-                                style={{ fontSize: '0.9rem', padding: '8px' }}
-                                value={builderProps.params?.[p.name] || ''}
-                                onChange={e => setBuilderProps({
-                                  ...builderProps,
-                                  params: { ...builderProps.params, [p.name]: e.target.value }
-                                })}
-                              >
-                                <option value="">Select Input</option>
-                                {inputs.map(i => (
-                                  <option key={i.key} value={i.key}>{i.number} - {i.shortTitle || i.title}</option>
-                                ))}
-                              </select>
-                            ) : p.name === 'AtemInput' ? (
-                              <select
-                                className="input-lg"
-                                style={{ fontSize: '0.9rem', padding: '8px' }}
-                                value={builderProps.params?.[p.name] || ''}
-                                onChange={e => setBuilderProps({
-                                  ...builderProps,
-                                  params: { ...builderProps.params, [p.name]: e.target.value }
-                                })}
-                              >
-                                <option value="">Select ATEM Camera</option>
-                                {atemInputs.map(i => (
-                                  <option key={i.id} value={i.id}>{i.id}: {i.name}</option>
-                                ))}
-                                <option value="0">Black</option>
-                                <option value="1000">Bars</option>
-                                <option value="2001">Color 1</option>
-                                <option value="2002">Color 2</option>
-                                <option value="3010">Media Player 1</option>
-                                <option value="3020">Media Player 2</option>
-                              </select>
-                            ) : (
-                              <input
-                                className="input-lg"
-                                style={{ fontSize: '0.9rem', padding: '8px' }}
-                                type={p.type === 'number' ? 'number' : 'text'}
-                                value={builderProps.params?.[p.name] || ''}
-                                onChange={e => setBuilderProps({
-                                  ...builderProps,
-                                  params: { ...builderProps.params, [p.name]: e.target.value }
-                                })}
-                              />
-                            )}
-                          </div>
+                {!(selectedWidgetIds.length === 1 && widgets.find(w => w.i === selectedWidgetIds[0])?.type === 'label') && (
+                  <>
+                    {/* --- ACTION --- */}
+                    <div className="section-title">Action</div>
+                    <div className="field-group">
+                      <label>Command Category</label>
+                      <select
+                        className="input-lg"
+                        onChange={e => setBuilderProps({ ...builderProps, _category: e.target.value, command: '' })}
+                        value={builderProps._category || VMIX_COMMANDS.find(c => c.name === builderProps.command)?.category || ''}
+                      >
+                        <option value="">Select Category</option>
+                        {getCommandCategories().map(cat => (
+                          <option key={cat} value={cat}>{cat}</option>
                         ))}
-                      </div>
-                    );
-                  }
-                  return null;
-                })()}
+                      </select>
+                    </div>
 
-                {/* --- OPTIONS --- */}
-                <div className="section-title">Behaviors</div>
+                    <div className="field-group">
+                      <label>Command</label>
+                      <select
+                        className="input-lg"
+                        value={builderProps.command}
+                        onChange={e => setBuilderProps({ ...builderProps, command: e.target.value, params: {} })}
+                      >
+                        <option value="">Select Command</option>
+                        {getCommandsByCategory(builderProps._category || VMIX_COMMANDS.find(c => c.name === builderProps.command)?.category || '').map(cmd => (
+                          <option key={cmd.name} value={cmd.name}>{cmd.name}</option>
+                        ))}
+                      </select>
+                    </div>
 
-                <label className="toggle-row">
-                  <span>Show Overlay Strip (1-4)</span>
-                  <input
-                    type="checkbox"
-                    style={{ width: '20px', height: '20px' }}
-                    checked={builderProps.showOverlays || false}
-                    onChange={e => setBuilderProps({ ...builderProps, showOverlays: e.target.checked })}
-                  />
-                </label>
+                    {/* Command Params */}
+                    {(() => {
+                      const cmd = VMIX_COMMANDS.find(c => c.name === builderProps.command);
+                      if (cmd && cmd.params.length) {
+                        return (
+                          <div style={{ background: '#252525', padding: '15px', borderRadius: '8px', border: '1px solid #333', marginBottom: '15px' }}>
+                            {cmd.params.map(p => (
+                              <div key={p.name} className="field-group" style={{ marginBottom: '10px' }}>
+                                <label style={{ color: '#aaa', fontSize: '0.8rem' }}>{p.name}</label>
+                                {p.name === 'Input' ? (
+                                  <select
+                                    className="input-lg"
+                                    style={{ fontSize: '0.9rem', padding: '8px' }}
+                                    value={builderProps.params?.[p.name] || ''}
+                                    onChange={e => setBuilderProps({
+                                      ...builderProps,
+                                      params: { ...builderProps.params, [p.name]: e.target.value }
+                                    })}
+                                  >
+                                    <option value="">Select Input</option>
+                                    {inputs.map(i => (
+                                      <option key={i.key} value={i.key}>{i.number} - {i.shortTitle || i.title}</option>
+                                    ))}
+                                  </select>
+                                ) : p.name === 'AtemInput' ? (
+                                  <select
+                                    className="input-lg"
+                                    style={{ fontSize: '0.9rem', padding: '8px' }}
+                                    value={builderProps.params?.[p.name] || ''}
+                                    onChange={e => setBuilderProps({
+                                      ...builderProps,
+                                      params: { ...builderProps.params, [p.name]: e.target.value }
+                                    })}
+                                  >
+                                    <option value="">Select ATEM Camera</option>
+                                    {atemInputs.map(i => (
+                                      <option key={i.id} value={i.id}>{i.id}: {i.name}</option>
+                                    ))}
+                                    <option value="0">Black</option>
+                                    <option value="1000">Bars</option>
+                                    <option value="2001">Color 1</option>
+                                    <option value="2002">Color 2</option>
+                                    <option value="3010">Media Player 1</option>
+                                    <option value="3020">Media Player 2</option>
+                                  </select>
+                                ) : (
+                                  <input
+                                    className="input-lg"
+                                    style={{ fontSize: '0.9rem', padding: '8px' }}
+                                    type={p.type === 'number' ? 'number' : 'text'}
+                                    value={builderProps.params?.[p.name] || ''}
+                                    onChange={e => setBuilderProps({
+                                      ...builderProps,
+                                      params: { ...builderProps.params, [p.name]: e.target.value }
+                                    })}
+                                  />
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      }
+                      return null;
+                    })()}
 
-                <label className="toggle-row">
-                  <span>Show Preview Row (PREV)</span>
-                  <input
-                    type="checkbox"
-                    style={{ width: '20px', height: '20px' }}
-                    checked={builderProps.showPreview || false}
-                    onChange={e => setBuilderProps({ ...builderProps, showPreview: e.target.checked })}
-                  />
-                </label>
+                    {/* --- OPTIONS --- */}
+                    <div className="section-title">Behaviors</div>
 
-                <label className="toggle-row">
-                  <span>Force Auto Play</span>
-                  <input
-                    type="checkbox"
-                    style={{ width: '20px', height: '20px' }}
-                    checked={builderProps.options?.forcePlay || false}
-                    onChange={e => setBuilderProps({
-                      ...builderProps,
-                      options: { ...builderProps.options, forcePlay: e.target.checked }
-                    })}
-                  />
-                </label>
+                    <label className="toggle-row">
+                      <span>Show Overlay Strip (1-4)</span>
+                      <input
+                        type="checkbox"
+                        style={{ width: '20px', height: '20px' }}
+                        checked={builderProps.showOverlays || false}
+                        onChange={e => setBuilderProps({ ...builderProps, showOverlays: e.target.checked })}
+                      />
+                    </label>
 
-                <label className="toggle-row">
-                  <span>Force Restart</span>
-                  <input
-                    type="checkbox"
-                    style={{ width: '20px', height: '20px' }}
-                    checked={builderProps.options?.restart || false}
-                    onChange={e => setBuilderProps({
-                      ...builderProps,
-                      options: { ...builderProps.options, restart: e.target.checked }
-                    })}
-                  />
-                </label>
+                    <label className="toggle-row">
+                      <span>Show Preview Row (PREV)</span>
+                      <input
+                        type="checkbox"
+                        style={{ width: '20px', height: '20px' }}
+                        checked={builderProps.showPreview || false}
+                        onChange={e => setBuilderProps({ ...builderProps, showPreview: e.target.checked })}
+                      />
+                    </label>
+
+                    <label className="toggle-row">
+                      <span>Force Auto Play</span>
+                      <input
+                        type="checkbox"
+                        style={{ width: '20px', height: '20px' }}
+                        checked={builderProps.options?.forcePlay || false}
+                        onChange={e => setBuilderProps({
+                          ...builderProps,
+                          options: { ...builderProps.options, forcePlay: e.target.checked }
+                        })}
+                      />
+                    </label>
+
+                    <label className="toggle-row">
+                      <span>Force Restart</span>
+                      <input
+                        type="checkbox"
+                        style={{ width: '20px', height: '20px' }}
+                        checked={builderProps.options?.restart || false}
+                        onChange={e => setBuilderProps({
+                          ...builderProps,
+                          options: { ...builderProps.options, restart: e.target.checked }
+                        })}
+                      />
+                    </label>
+                  </>
+                )}
 
                 {/* --- APPEARANCE --- */}
                 <div className="section-title">Appearance</div>
@@ -2181,702 +2208,706 @@ function AppContent() {
         )
       }
       {/* === IMAGE EDITOR POPUP === */}
-      {showImageEditor && (
-        <div className="modal-overlay" onClick={() => setShowImageEditor(false)}>
-          <div className="modal-content" style={{ width: '900px', maxWidth: '95vw', maxHeight: '90vh', overflow: 'auto' }} onClick={e => e.stopPropagation()}>
-            <h3 className="modal-title">🖼️ Image Editor</h3>
+      {
+        showImageEditor && (
+          <div className="modal-overlay" onClick={() => setShowImageEditor(false)}>
+            <div className="modal-content" style={{ width: '900px', maxWidth: '95vw', maxHeight: '90vh', overflow: 'auto' }} onClick={e => e.stopPropagation()}>
+              <h3 className="modal-title">🖼️ Image Editor</h3>
 
-            {/* Preview on top, centered */}
-            <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '16px' }}>
-              {/* Preview Area - Shows actual button shape */}
-              <div
-                style={{
-                  position: 'relative',
-                  // Scale to fit preview area (max 300px wide) while keeping aspect ratio
-                  width: Math.min(300, imageEditorData.widgetW * 2) + 'px',
-                  height: Math.min(300, imageEditorData.widgetW * 2) * (imageEditorData.widgetH / imageEditorData.widgetW) + 'px',
-                  margin: '0 auto',
-                  background: '#1a1a1a',
-                  borderRadius: imageEditorData.shape === 'circle' ? '50%' : (imageEditorData.shape === 'rectangle' ? '4px' : '12px'),
-                  overflow: 'hidden',
-                  cursor: 'move',
-                  // Dynamic border from editor or default preview border
-                  border: imageEditorData.borderWidth > 0
-                    ? `${imageEditorData.borderWidth}px ${imageEditorData.borderStyle} ${imageEditorData.borderColor}`
-                    : '3px solid #555',
-                  // Dynamic shadow/glow from editor
-                  boxShadow: [
-                    imageEditorData.glowSize > 0 ? `0 0 ${imageEditorData.glowSize}px ${imageEditorData.glowColor}` : '',
-                    (imageEditorData.shadowX || imageEditorData.shadowY || imageEditorData.shadowBlur)
-                      ? `${imageEditorData.shadowX}px ${imageEditorData.shadowY}px ${imageEditorData.shadowBlur}px ${imageEditorData.shadowColor}`
-                      : '',
-                    '0 4px 12px rgba(0,0,0,0.5)' // base shadow for visibility
-                  ].filter(Boolean).join(', ')
-                }}
-                onMouseDown={(e) => {
-                  const startX = e.clientX;
-                  const startY = e.clientY;
-                  const startOffsetX = imageEditorData.offsetX;
-                  const startOffsetY = imageEditorData.offsetY;
+              {/* Preview on top, centered */}
+              <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '16px' }}>
+                {/* Preview Area - Shows actual button shape */}
+                <div
+                  style={{
+                    position: 'relative',
+                    // Scale to fit preview area (max 300px wide) while keeping aspect ratio
+                    width: Math.min(300, imageEditorData.widgetW * 2) + 'px',
+                    height: Math.min(300, imageEditorData.widgetW * 2) * (imageEditorData.widgetH / imageEditorData.widgetW) + 'px',
+                    margin: '0 auto',
+                    background: '#1a1a1a',
+                    borderRadius: imageEditorData.shape === 'circle' ? '50%' : (imageEditorData.shape === 'rectangle' ? '4px' : '12px'),
+                    overflow: 'hidden',
+                    cursor: 'move',
+                    // Dynamic border from editor or default preview border
+                    border: imageEditorData.borderWidth > 0
+                      ? `${imageEditorData.borderWidth}px ${imageEditorData.borderStyle} ${imageEditorData.borderColor}`
+                      : '3px solid #555',
+                    // Dynamic shadow/glow from editor
+                    boxShadow: [
+                      imageEditorData.glowSize > 0 ? `0 0 ${imageEditorData.glowSize}px ${imageEditorData.glowColor}` : '',
+                      (imageEditorData.shadowX || imageEditorData.shadowY || imageEditorData.shadowBlur)
+                        ? `${imageEditorData.shadowX}px ${imageEditorData.shadowY}px ${imageEditorData.shadowBlur}px ${imageEditorData.shadowColor}`
+                        : '',
+                      '0 4px 12px rgba(0,0,0,0.5)' // base shadow for visibility
+                    ].filter(Boolean).join(', ')
+                  }}
+                  onMouseDown={(e) => {
+                    const startX = e.clientX;
+                    const startY = e.clientY;
+                    const startOffsetX = imageEditorData.offsetX;
+                    const startOffsetY = imageEditorData.offsetY;
 
-                  const handleMove = (moveE: MouseEvent) => {
-                    const dx = (moveE.clientX - startX) * 0.5;
-                    const dy = (moveE.clientY - startY) * 0.5;
-                    setImageEditorData(prev => ({
-                      ...prev,
-                      offsetX: Math.max(0, Math.min(100, startOffsetX + dx)),
-                      offsetY: Math.max(0, Math.min(100, startOffsetY + dy))
-                    }));
-                  };
+                    const handleMove = (moveE: MouseEvent) => {
+                      const dx = (moveE.clientX - startX) * 0.5;
+                      const dy = (moveE.clientY - startY) * 0.5;
+                      setImageEditorData(prev => ({
+                        ...prev,
+                        offsetX: Math.max(0, Math.min(100, startOffsetX + dx)),
+                        offsetY: Math.max(0, Math.min(100, startOffsetY + dy))
+                      }));
+                    };
 
-                  const handleUp = () => {
-                    document.removeEventListener('mousemove', handleMove);
-                    document.removeEventListener('mouseup', handleUp);
-                  };
+                    const handleUp = () => {
+                      document.removeEventListener('mousemove', handleMove);
+                      document.removeEventListener('mouseup', handleUp);
+                    };
 
-                  document.addEventListener('mousemove', handleMove);
-                  document.addEventListener('mouseup', handleUp);
-                }}
-              >
-                {imageEditorData.image && (
-                  <>
-                    <img
-                      src={imageEditorData.image}
-                      alt="Edit Preview"
-                      draggable={false}
-                      style={{
-                        position: 'absolute',
-                        width: `${imageEditorData.scale}%`,
-                        height: `${imageEditorData.scale}%`,
-                        objectFit: 'cover',
-                        left: `${imageEditorData.offsetX}%`,
-                        top: `${imageEditorData.offsetY}%`,
-                        transform: `translate(-50%, -50%) rotate(${imageEditorData.rotation}deg) scaleX(${imageEditorData.flipH ? -1 : 1}) scaleY(${imageEditorData.flipV ? -1 : 1})`,
-                        filter: [
-                          imageEditorData.grayscale ? 'grayscale(100%)' : '',
-                          imageEditorData.blur ? `blur(${imageEditorData.blur}px)` : '',
-                          imageEditorData.brightness !== 100 ? `brightness(${imageEditorData.brightness}%)` : '',
-                          imageEditorData.contrast !== 100 ? `contrast(${imageEditorData.contrast}%)` : '',
-                          imageEditorData.saturation !== 100 ? `saturate(${imageEditorData.saturation}%)` : '',
-                          imageEditorData.hueRotate ? `hue-rotate(${imageEditorData.hueRotate}deg)` : ''
-                        ].filter(Boolean).join(' ') || 'none',
-                        opacity: imageEditorData.opacity / 100,
-                        border: imageEditorData.borderWidth > 0 ? `${imageEditorData.borderWidth}px ${imageEditorData.borderStyle} ${imageEditorData.borderColor}` : 'none',
-                        boxShadow: [
-                          imageEditorData.glowSize > 0 ? `0 0 ${imageEditorData.glowSize}px ${imageEditorData.glowColor}` : '',
-                          (imageEditorData.shadowX || imageEditorData.shadowY || imageEditorData.shadowBlur) ? `${imageEditorData.shadowX}px ${imageEditorData.shadowY}px ${imageEditorData.shadowBlur}px ${imageEditorData.shadowColor}` : ''
-                        ].filter(Boolean).join(', ') || 'none'
-                      }}
-                    />
-                    {imageEditorData.overlayOpacity > 0 && (
-                      <div style={{
-                        position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-                        background: imageEditorData.overlayColor,
-                        opacity: imageEditorData.overlayOpacity / 100,
-                        pointerEvents: 'none'
-                      }} />
-                    )}
-                    {/* Icon Overlay - with dynamic position and size */}
-                    {imageEditorData.iconOverlay && (
-                      <div style={{
-                        position: 'absolute',
-                        ...getPositionStyle(imageEditorData.iconPosition),
-                        fontSize: imageEditorData.iconSize + 'px',
-                        textShadow: '0 2px 4px rgba(0,0,0,0.8)',
-                        pointerEvents: 'none',
-                        zIndex: 11
-                      }}>
-                        {imageEditorData.iconOverlay}
-                      </div>
-                    )}
-                    {/* Text Overlay - with dynamic position */}
-                    {imageEditorData.textOverlay && (
-                      <div style={{
-                        position: 'absolute',
-                        ...getPositionStyle(imageEditorData.textPosition),
-                        color: imageEditorData.textOverlayColor,
-                        fontSize: imageEditorData.textOverlaySize + 'px',
-                        fontWeight: 'bold',
-                        textShadow: '0 1px 3px rgba(0,0,0,0.9)',
-                        pointerEvents: 'none',
-                        zIndex: 11
-                      }}>
-                        {imageEditorData.textOverlay}
-                      </div>
-                    )}
-                    {/* Button Label Overlay - only if label is set */}
-                    {builderProps.label && (
-                      <div style={{
-                        position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        color: builderProps.color || '#fff',
-                        fontSize: (builderProps.fontSize || 14) + 'px',
-                        fontWeight: 'bold',
-                        textShadow: '0 2px 4px rgba(0,0,0,0.9)',
-                        pointerEvents: 'none',
-                        zIndex: 10
-                      }}>
-                        {builderProps.label}
-                      </div>
-                    )}
-                  </>
-                )}
-                {!imageEditorData.image && (
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#666' }}>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={e => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          const reader = new FileReader();
-                          reader.onload = (ev) => {
-                            setImageEditorData(prev => ({ ...prev, image: ev.target?.result as string }));
-                          };
-                          reader.readAsDataURL(file);
-                        }
-                      }}
-                      style={{ color: '#aaa' }}
-                    />
+                    document.addEventListener('mousemove', handleMove);
+                    document.addEventListener('mouseup', handleUp);
+                  }}
+                >
+                  {imageEditorData.image && (
+                    <>
+                      <img
+                        src={imageEditorData.image}
+                        alt="Edit Preview"
+                        draggable={false}
+                        style={{
+                          position: 'absolute',
+                          width: `${imageEditorData.scale}%`,
+                          height: `${imageEditorData.scale}%`,
+                          objectFit: 'cover',
+                          left: `${imageEditorData.offsetX}%`,
+                          top: `${imageEditorData.offsetY}%`,
+                          transform: `translate(-50%, -50%) rotate(${imageEditorData.rotation}deg) scaleX(${imageEditorData.flipH ? -1 : 1}) scaleY(${imageEditorData.flipV ? -1 : 1})`,
+                          filter: [
+                            imageEditorData.grayscale ? 'grayscale(100%)' : '',
+                            imageEditorData.blur ? `blur(${imageEditorData.blur}px)` : '',
+                            imageEditorData.brightness !== 100 ? `brightness(${imageEditorData.brightness}%)` : '',
+                            imageEditorData.contrast !== 100 ? `contrast(${imageEditorData.contrast}%)` : '',
+                            imageEditorData.saturation !== 100 ? `saturate(${imageEditorData.saturation}%)` : '',
+                            imageEditorData.hueRotate ? `hue-rotate(${imageEditorData.hueRotate}deg)` : ''
+                          ].filter(Boolean).join(' ') || 'none',
+                          opacity: imageEditorData.opacity / 100,
+                          border: imageEditorData.borderWidth > 0 ? `${imageEditorData.borderWidth}px ${imageEditorData.borderStyle} ${imageEditorData.borderColor}` : 'none',
+                          boxShadow: [
+                            imageEditorData.glowSize > 0 ? `0 0 ${imageEditorData.glowSize}px ${imageEditorData.glowColor}` : '',
+                            (imageEditorData.shadowX || imageEditorData.shadowY || imageEditorData.shadowBlur) ? `${imageEditorData.shadowX}px ${imageEditorData.shadowY}px ${imageEditorData.shadowBlur}px ${imageEditorData.shadowColor}` : ''
+                          ].filter(Boolean).join(', ') || 'none'
+                        }}
+                      />
+                      {imageEditorData.overlayOpacity > 0 && (
+                        <div style={{
+                          position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+                          background: imageEditorData.overlayColor,
+                          opacity: imageEditorData.overlayOpacity / 100,
+                          pointerEvents: 'none'
+                        }} />
+                      )}
+                      {/* Icon Overlay - with dynamic position and size */}
+                      {imageEditorData.iconOverlay && (
+                        <div style={{
+                          position: 'absolute',
+                          ...getPositionStyle(imageEditorData.iconPosition),
+                          fontSize: imageEditorData.iconSize + 'px',
+                          textShadow: '0 2px 4px rgba(0,0,0,0.8)',
+                          pointerEvents: 'none',
+                          zIndex: 11
+                        }}>
+                          {imageEditorData.iconOverlay}
+                        </div>
+                      )}
+                      {/* Text Overlay - with dynamic position */}
+                      {imageEditorData.textOverlay && (
+                        <div style={{
+                          position: 'absolute',
+                          ...getPositionStyle(imageEditorData.textPosition),
+                          color: imageEditorData.textOverlayColor,
+                          fontSize: imageEditorData.textOverlaySize + 'px',
+                          fontWeight: 'bold',
+                          textShadow: '0 1px 3px rgba(0,0,0,0.9)',
+                          pointerEvents: 'none',
+                          zIndex: 11
+                        }}>
+                          {imageEditorData.textOverlay}
+                        </div>
+                      )}
+                      {/* Button Label Overlay - only if label is set */}
+                      {builderProps.label && (
+                        <div style={{
+                          position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+                          display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          color: builderProps.color || '#fff',
+                          fontSize: (builderProps.fontSize || 14) + 'px',
+                          fontWeight: 'bold',
+                          textShadow: '0 2px 4px rgba(0,0,0,0.9)',
+                          pointerEvents: 'none',
+                          zIndex: 10
+                        }}>
+                          {builderProps.label}
+                        </div>
+                      )}
+                    </>
+                  )}
+                  {!imageEditorData.image && (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#666' }}>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={e => {
+                          const file = e.target.files?.[0];
+                          if (file) {
+                            const reader = new FileReader();
+                            reader.onload = (ev) => {
+                              setImageEditorData(prev => ({ ...prev, image: ev.target?.result as string }));
+                            };
+                            reader.readAsDataURL(file);
+                          }
+                        }}
+                        style={{ color: '#aaa' }}
+                      />
+                    </div>
+                  )}
+                  <div style={{ position: 'absolute', bottom: '5px', left: '5px', fontSize: '0.7rem', color: '#888', background: 'rgba(0,0,0,0.7)', padding: '2px 6px', borderRadius: '4px' }}>
+                    Drag to position
                   </div>
-                )}
-                <div style={{ position: 'absolute', bottom: '5px', left: '5px', fontSize: '0.7rem', color: '#888', background: 'rgba(0,0,0,0.7)', padding: '2px 6px', borderRadius: '4px' }}>
-                  Drag to position
                 </div>
               </div>
-            </div>
 
-            {/* Controls Panel - TWO COLUMNS */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
-              {/* LEFT COLUMN - Basic Controls */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {/* Scale */}
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Scale: {imageEditorData.scale}%</label>
-                  <input
-                    type="range"
-                    min="50"
-                    max="300"
-                    value={imageEditorData.scale}
-                    onChange={e => setImageEditorData(prev => ({ ...prev, scale: parseInt(e.target.value) }))}
-                    style={{ width: '100%' }}
-                  />
-                </div>
-
-                {/* Position X */}
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Position X: {Math.round(imageEditorData.offsetX)}%</label>
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    value={imageEditorData.offsetX}
-                    onChange={e => setImageEditorData(prev => ({ ...prev, offsetX: parseInt(e.target.value) }))}
-                    style={{ width: '100%' }}
-                  />
-                </div>
-
-                {/* Position Y */}
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Position Y: {Math.round(imageEditorData.offsetY)}%</label>
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    value={imageEditorData.offsetY}
-                    onChange={e => setImageEditorData(prev => ({ ...prev, offsetY: parseInt(e.target.value) }))}
-                    style={{ width: '100%' }}
-                  />
-                </div>
-
-                <hr style={{ border: 'none', borderTop: '1px solid #333', margin: '5px 0' }} />
-
-                {/* Color Overlay */}
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Color Overlay</label>
-                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+              {/* Controls Panel - TWO COLUMNS */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+                {/* LEFT COLUMN - Basic Controls */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  {/* Scale */}
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Scale: {imageEditorData.scale}%</label>
                     <input
-                      type="color"
-                      value={imageEditorData.overlayColor}
-                      onChange={e => setImageEditorData(prev => ({ ...prev, overlayColor: e.target.value }))}
-                      style={{ width: '35px', height: '25px', border: 'none', cursor: 'pointer' }}
+                      type="range"
+                      min="50"
+                      max="300"
+                      value={imageEditorData.scale}
+                      onChange={e => setImageEditorData(prev => ({ ...prev, scale: parseInt(e.target.value) }))}
+                      style={{ width: '100%' }}
                     />
+                  </div>
+
+                  {/* Position X */}
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Position X: {Math.round(imageEditorData.offsetX)}%</label>
                     <input
                       type="range"
                       min="0"
                       max="100"
-                      value={imageEditorData.overlayOpacity}
-                      onChange={e => setImageEditorData(prev => ({ ...prev, overlayOpacity: parseInt(e.target.value) }))}
-                      style={{ flex: 1 }}
+                      value={imageEditorData.offsetX}
+                      onChange={e => setImageEditorData(prev => ({ ...prev, offsetX: parseInt(e.target.value) }))}
+                      style={{ width: '100%' }}
                     />
-                    <span style={{ fontSize: '0.75rem', color: '#888', width: '30px' }}>{imageEditorData.overlayOpacity}%</span>
                   </div>
-                </div>
 
-                {/* Brightness */}
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Brightness: {imageEditorData.brightness}%</label>
-                  <input
-                    type="range"
-                    min="0"
-                    max="200"
-                    value={imageEditorData.brightness}
-                    onChange={e => setImageEditorData(prev => ({ ...prev, brightness: parseInt(e.target.value) }))}
-                    style={{ width: '100%' }}
-                  />
-                </div>
+                  {/* Position Y */}
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Position Y: {Math.round(imageEditorData.offsetY)}%</label>
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      value={imageEditorData.offsetY}
+                      onChange={e => setImageEditorData(prev => ({ ...prev, offsetY: parseInt(e.target.value) }))}
+                      style={{ width: '100%' }}
+                    />
+                  </div>
 
-                {/* Contrast */}
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Contrast: {imageEditorData.contrast}%</label>
-                  <input
-                    type="range"
-                    min="0"
-                    max="200"
-                    value={imageEditorData.contrast}
-                    onChange={e => setImageEditorData(prev => ({ ...prev, contrast: parseInt(e.target.value) }))}
-                    style={{ width: '100%' }}
-                  />
-                </div>
+                  <hr style={{ border: 'none', borderTop: '1px solid #333', margin: '5px 0' }} />
 
-                {/* Blur */}
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Blur: {imageEditorData.blur}px</label>
-                  <input
-                    type="range"
-                    min="0"
-                    max="20"
-                    value={imageEditorData.blur}
-                    onChange={e => setImageEditorData(prev => ({ ...prev, blur: parseInt(e.target.value) }))}
-                    style={{ width: '100%' }}
-                  />
-                </div>
+                  {/* Color Overlay */}
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Color Overlay</label>
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                      <input
+                        type="color"
+                        value={imageEditorData.overlayColor}
+                        onChange={e => setImageEditorData(prev => ({ ...prev, overlayColor: e.target.value }))}
+                        style={{ width: '35px', height: '25px', border: 'none', cursor: 'pointer' }}
+                      />
+                      <input
+                        type="range"
+                        min="0"
+                        max="100"
+                        value={imageEditorData.overlayOpacity}
+                        onChange={e => setImageEditorData(prev => ({ ...prev, overlayOpacity: parseInt(e.target.value) }))}
+                        style={{ flex: 1 }}
+                      />
+                      <span style={{ fontSize: '0.75rem', color: '#888', width: '30px' }}>{imageEditorData.overlayOpacity}%</span>
+                    </div>
+                  </div>
 
-                {/* B&W Toggle */}
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.85rem', color: '#ccc' }}>
-                  <input
-                    type="checkbox"
-                    checked={imageEditorData.grayscale}
-                    onChange={e => setImageEditorData(prev => ({ ...prev, grayscale: e.target.checked }))}
-                    style={{ width: '16px', height: '16px' }}
-                  />
-                  Black & White
-                </label>
-              </div>
+                  {/* Brightness */}
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Brightness: {imageEditorData.brightness}%</label>
+                    <input
+                      type="range"
+                      min="0"
+                      max="200"
+                      value={imageEditorData.brightness}
+                      onChange={e => setImageEditorData(prev => ({ ...prev, brightness: parseInt(e.target.value) }))}
+                      style={{ width: '100%' }}
+                    />
+                  </div>
 
-              {/* RIGHT COLUMN - Advanced Controls */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <div style={{ fontSize: '0.75rem', color: '#888', fontWeight: 'bold', marginBottom: '4px' }}>🎨 ADVANCED FILTERS</div>
+                  {/* Contrast */}
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Contrast: {imageEditorData.contrast}%</label>
+                    <input
+                      type="range"
+                      min="0"
+                      max="200"
+                      value={imageEditorData.contrast}
+                      onChange={e => setImageEditorData(prev => ({ ...prev, contrast: parseInt(e.target.value) }))}
+                      style={{ width: '100%' }}
+                    />
+                  </div>
 
-                {/* Saturation */}
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Saturation: {imageEditorData.saturation}%</label>
-                  <input
-                    type="range"
-                    min="0"
-                    max="200"
-                    value={imageEditorData.saturation}
-                    onChange={e => setImageEditorData(prev => ({ ...prev, saturation: parseInt(e.target.value) }))}
-                    style={{ width: '100%' }}
-                  />
-                </div>
-
-                {/* Hue Rotate */}
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Hue Rotate: {imageEditorData.hueRotate}°</label>
-                  <input
-                    type="range"
-                    min="0"
-                    max="360"
-                    value={imageEditorData.hueRotate}
-                    onChange={e => setImageEditorData(prev => ({ ...prev, hueRotate: parseInt(e.target.value) }))}
-                    style={{ width: '100%' }}
-                  />
-                </div>
-
-                {/* Opacity */}
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Opacity: {imageEditorData.opacity}%</label>
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    value={imageEditorData.opacity}
-                    onChange={e => setImageEditorData(prev => ({ ...prev, opacity: parseInt(e.target.value) }))}
-                    style={{ width: '100%' }}
-                  />
-                </div>
-
-                <hr style={{ border: 'none', borderTop: '1px solid #444', margin: '10px 0' }} />
-                <div style={{ fontSize: '0.75rem', color: '#888', fontWeight: 'bold', marginBottom: '8px' }}>🔲 BORDER & EFFECTS</div>
-
-                {/* Border Width */}
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Border: {imageEditorData.borderWidth}px</label>
-                  <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                  {/* Blur */}
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Blur: {imageEditorData.blur}px</label>
                     <input
                       type="range"
                       min="0"
                       max="20"
-                      value={imageEditorData.borderWidth}
-                      onChange={e => setImageEditorData(prev => ({ ...prev, borderWidth: parseInt(e.target.value) }))}
-                      style={{ flex: 1 }}
-                    />
-                    <input
-                      type="color"
-                      value={imageEditorData.borderColor}
-                      onChange={e => setImageEditorData(prev => ({ ...prev, borderColor: e.target.value }))}
-                      style={{ width: '30px', height: '22px', border: 'none', cursor: 'pointer' }}
-                    />
-                  </div>
-                </div>
-
-                {/* Border Style */}
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Border Style</label>
-                  <select
-                    value={imageEditorData.borderStyle}
-                    onChange={e => setImageEditorData(prev => ({ ...prev, borderStyle: e.target.value as any }))}
-                    style={{ width: '100%', padding: '4px', background: '#333', color: '#fff', border: '1px solid #555', borderRadius: '4px' }}
-                  >
-                    <option value="solid">Solid</option>
-                    <option value="dashed">Dashed</option>
-                    <option value="dotted">Dotted</option>
-                    <option value="none">None</option>
-                  </select>
-                </div>
-
-                {/* Glow Effect */}
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Glow: {imageEditorData.glowSize}px</label>
-                  <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                    <input
-                      type="range"
-                      min="0"
-                      max="30"
-                      value={imageEditorData.glowSize}
-                      onChange={e => setImageEditorData(prev => ({ ...prev, glowSize: parseInt(e.target.value) }))}
-                      style={{ flex: 1 }}
-                    />
-                    <input
-                      type="color"
-                      value={imageEditorData.glowColor}
-                      onChange={e => setImageEditorData(prev => ({ ...prev, glowColor: e.target.value }))}
-                      style={{ width: '30px', height: '22px', border: 'none', cursor: 'pointer' }}
-                    />
-                  </div>
-                </div>
-
-                {/* Drop Shadow */}
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Shadow</label>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px', fontSize: '0.7rem' }}>
-                    <div>
-                      <span style={{ color: '#888' }}>X: {imageEditorData.shadowX}</span>
-                      <input type="range" min="-20" max="20" value={imageEditorData.shadowX}
-                        onChange={e => setImageEditorData(prev => ({ ...prev, shadowX: parseInt(e.target.value) }))}
-                        style={{ width: '100%' }} />
-                    </div>
-                    <div>
-                      <span style={{ color: '#888' }}>Y: {imageEditorData.shadowY}</span>
-                      <input type="range" min="-20" max="20" value={imageEditorData.shadowY}
-                        onChange={e => setImageEditorData(prev => ({ ...prev, shadowY: parseInt(e.target.value) }))}
-                        style={{ width: '100%' }} />
-                    </div>
-                    <div>
-                      <span style={{ color: '#888' }}>Blur: {imageEditorData.shadowBlur}</span>
-                      <input type="range" min="0" max="30" value={imageEditorData.shadowBlur}
-                        onChange={e => setImageEditorData(prev => ({ ...prev, shadowBlur: parseInt(e.target.value) }))}
-                        style={{ width: '100%' }} />
-                    </div>
-                    <div>
-                      <span style={{ color: '#888' }}>Color</span>
-                      <input type="color" value={imageEditorData.shadowColor.startsWith('rgba') ? '#000000' : imageEditorData.shadowColor}
-                        onChange={e => setImageEditorData(prev => ({ ...prev, shadowColor: e.target.value }))}
-                        style={{ width: '100%', height: '20px', border: 'none', cursor: 'pointer' }} />
-                    </div>
-                  </div>
-                </div>
-
-                <hr style={{ border: 'none', borderTop: '1px solid #444', margin: '10px 0' }} />
-                <div style={{ fontSize: '0.75rem', color: '#888', fontWeight: 'bold', marginBottom: '8px' }}>🔄 TRANSFORM</div>
-
-                {/* Rotation */}
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Rotation: {imageEditorData.rotation}°</label>
-                  <input
-                    type="range"
-                    min="0"
-                    max="360"
-                    value={imageEditorData.rotation}
-                    onChange={e => setImageEditorData(prev => ({ ...prev, rotation: parseInt(e.target.value) }))}
-                    style={{ width: '100%' }}
-                  />
-                </div>
-
-                {/* Flip Toggles */}
-                <div style={{ display: 'flex', gap: '15px' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', color: '#ccc' }}>
-                    <input
-                      type="checkbox"
-                      checked={imageEditorData.flipH}
-                      onChange={e => setImageEditorData(prev => ({ ...prev, flipH: e.target.checked }))}
-                    />
-                    Flip H
-                  </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', color: '#ccc' }}>
-                    <input
-                      type="checkbox"
-                      checked={imageEditorData.flipV}
-                      onChange={e => setImageEditorData(prev => ({ ...prev, flipV: e.target.checked }))}
-                    />
-                    Flip V
-                  </label>
-                </div>
-
-                <hr style={{ border: 'none', borderTop: '1px solid #444', margin: '10px 0' }} />
-                <div style={{ fontSize: '0.75rem', color: '#888', fontWeight: 'bold', marginBottom: '8px' }}>✏️ TEXT OVERLAY</div>
-
-                {/* Text Overlay */}
-                <div>
-                  <input
-                    type="text"
-                    placeholder="Extra text on image..."
-                    value={imageEditorData.textOverlay}
-                    onChange={e => setImageEditorData(prev => ({ ...prev, textOverlay: e.target.value }))}
-                    style={{ width: '100%', padding: '6px', background: '#333', color: '#fff', border: '1px solid #555', borderRadius: '4px', fontSize: '0.85rem' }}
-                  />
-                  <div style={{ display: 'flex', gap: '6px', marginTop: '6px', alignItems: 'center' }}>
-                    <input
-                      type="color"
-                      value={imageEditorData.textOverlayColor}
-                      onChange={e => setImageEditorData(prev => ({ ...prev, textOverlayColor: e.target.value }))}
-                      style={{ width: '30px', height: '22px', border: 'none', cursor: 'pointer' }}
-                    />
-                    <input
-                      type="range"
-                      min="8"
-                      max="32"
-                      value={imageEditorData.textOverlaySize}
-                      onChange={e => setImageEditorData(prev => ({ ...prev, textOverlaySize: parseInt(e.target.value) }))}
-                      style={{ flex: 1 }}
-                    />
-                    <span style={{ fontSize: '0.7rem', color: '#888' }}>{imageEditorData.textOverlaySize}px</span>
-                  </div>
-                  <div style={{ marginTop: '6px' }}>
-                    <label style={{ fontSize: '0.7rem', color: '#888' }}>Position:</label>
-                    <select
-                      value={imageEditorData.textPosition}
-                      onChange={e => setImageEditorData(prev => ({ ...prev, textPosition: e.target.value }))}
-                      style={{ width: '100%', padding: '3px', background: '#333', color: '#fff', border: '1px solid #555', borderRadius: '4px', fontSize: '0.8rem' }}
-                    >
-                      <option value="top-left">↖ Top Left</option>
-                      <option value="top-center">↑ Top Center</option>
-                      <option value="top-right">↗ Top Right</option>
-                      <option value="center-left">← Center Left</option>
-                      <option value="center">⊙ Center</option>
-                      <option value="center-right">→ Center Right</option>
-                      <option value="bottom-left">↙ Bottom Left</option>
-                      <option value="bottom-center">↓ Bottom Center</option>
-                      <option value="bottom-right">↘ Bottom Right</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* Icon Overlay */}
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Icon Overlay</label>
-                  <select
-                    value={imageEditorData.iconOverlay}
-                    onChange={e => setImageEditorData(prev => ({ ...prev, iconOverlay: e.target.value }))}
-                    style={{ width: '100%', padding: '4px', background: '#333', color: '#fff', border: '1px solid #555', borderRadius: '4px' }}
-                  >
-                    <option value="">None</option>
-                    <option value="▶️">▶️ Play</option>
-                    <option value="⏸️">⏸️ Pause</option>
-                    <option value="⏹️">⏹️ Stop</option>
-                    <option value="🔴">🔴 Record</option>
-                    <option value="🎤">🎤 Mic</option>
-                    <option value="🎬">🎬 Clapper</option>
-                    <option value="📹">📹 Camera</option>
-                    <option value="🖥️">🖥️ Monitor</option>
-                    <option value="⚡">⚡ Power</option>
-                    <option value="🔊">🔊 Audio</option>
-                  </select>
-                  <div style={{ marginTop: '6px' }}>
-                    <label style={{ fontSize: '0.7rem', color: '#888' }}>Position:</label>
-                    <select
-                      value={imageEditorData.iconPosition}
-                      onChange={e => setImageEditorData(prev => ({ ...prev, iconPosition: e.target.value }))}
-                      style={{ width: '100%', padding: '3px', background: '#333', color: '#fff', border: '1px solid #555', borderRadius: '4px', fontSize: '0.8rem' }}
-                    >
-                      <option value="top-left">↖ Top Left</option>
-                      <option value="top-center">↑ Top Center</option>
-                      <option value="top-right">↗ Top Right</option>
-                      <option value="center-left">← Center Left</option>
-                      <option value="center">⊙ Center</option>
-                      <option value="center-right">→ Center Right</option>
-                      <option value="bottom-left">↙ Bottom Left</option>
-                      <option value="bottom-center">↓ Bottom Center</option>
-                      <option value="bottom-right">↘ Bottom Right</option>
-                    </select>
-                  </div>
-                  <div style={{ marginTop: '6px' }}>
-                    <label style={{ fontSize: '0.7rem', color: '#888' }}>Size: {imageEditorData.iconSize}px</label>
-                    <input
-                      type="range"
-                      min="12"
-                      max="64"
-                      value={imageEditorData.iconSize}
-                      onChange={e => setImageEditorData(prev => ({ ...prev, iconSize: parseInt(e.target.value) }))}
+                      value={imageEditorData.blur}
+                      onChange={e => setImageEditorData(prev => ({ ...prev, blur: parseInt(e.target.value) }))}
                       style={{ width: '100%' }}
                     />
                   </div>
+
+                  {/* B&W Toggle */}
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.85rem', color: '#ccc' }}>
+                    <input
+                      type="checkbox"
+                      checked={imageEditorData.grayscale}
+                      onChange={e => setImageEditorData(prev => ({ ...prev, grayscale: e.target.checked }))}
+                      style={{ width: '16px', height: '16px' }}
+                    />
+                    Black & White
+                  </label>
                 </div>
 
+                {/* RIGHT COLUMN - Advanced Controls */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div style={{ fontSize: '0.75rem', color: '#888', fontWeight: 'bold', marginBottom: '4px' }}>🎨 ADVANCED FILTERS</div>
+
+                  {/* Saturation */}
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Saturation: {imageEditorData.saturation}%</label>
+                    <input
+                      type="range"
+                      min="0"
+                      max="200"
+                      value={imageEditorData.saturation}
+                      onChange={e => setImageEditorData(prev => ({ ...prev, saturation: parseInt(e.target.value) }))}
+                      style={{ width: '100%' }}
+                    />
+                  </div>
+
+                  {/* Hue Rotate */}
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Hue Rotate: {imageEditorData.hueRotate}°</label>
+                    <input
+                      type="range"
+                      min="0"
+                      max="360"
+                      value={imageEditorData.hueRotate}
+                      onChange={e => setImageEditorData(prev => ({ ...prev, hueRotate: parseInt(e.target.value) }))}
+                      style={{ width: '100%' }}
+                    />
+                  </div>
+
+                  {/* Opacity */}
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Opacity: {imageEditorData.opacity}%</label>
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      value={imageEditorData.opacity}
+                      onChange={e => setImageEditorData(prev => ({ ...prev, opacity: parseInt(e.target.value) }))}
+                      style={{ width: '100%' }}
+                    />
+                  </div>
+
+                  <hr style={{ border: 'none', borderTop: '1px solid #444', margin: '10px 0' }} />
+                  <div style={{ fontSize: '0.75rem', color: '#888', fontWeight: 'bold', marginBottom: '8px' }}>🔲 BORDER & EFFECTS</div>
+
+                  {/* Border Width */}
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Border: {imageEditorData.borderWidth}px</label>
+                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                      <input
+                        type="range"
+                        min="0"
+                        max="20"
+                        value={imageEditorData.borderWidth}
+                        onChange={e => setImageEditorData(prev => ({ ...prev, borderWidth: parseInt(e.target.value) }))}
+                        style={{ flex: 1 }}
+                      />
+                      <input
+                        type="color"
+                        value={imageEditorData.borderColor}
+                        onChange={e => setImageEditorData(prev => ({ ...prev, borderColor: e.target.value }))}
+                        style={{ width: '30px', height: '22px', border: 'none', cursor: 'pointer' }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Border Style */}
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Border Style</label>
+                    <select
+                      value={imageEditorData.borderStyle}
+                      onChange={e => setImageEditorData(prev => ({ ...prev, borderStyle: e.target.value as any }))}
+                      style={{ width: '100%', padding: '4px', background: '#333', color: '#fff', border: '1px solid #555', borderRadius: '4px' }}
+                    >
+                      <option value="solid">Solid</option>
+                      <option value="dashed">Dashed</option>
+                      <option value="dotted">Dotted</option>
+                      <option value="none">None</option>
+                    </select>
+                  </div>
+
+                  {/* Glow Effect */}
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Glow: {imageEditorData.glowSize}px</label>
+                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                      <input
+                        type="range"
+                        min="0"
+                        max="30"
+                        value={imageEditorData.glowSize}
+                        onChange={e => setImageEditorData(prev => ({ ...prev, glowSize: parseInt(e.target.value) }))}
+                        style={{ flex: 1 }}
+                      />
+                      <input
+                        type="color"
+                        value={imageEditorData.glowColor}
+                        onChange={e => setImageEditorData(prev => ({ ...prev, glowColor: e.target.value }))}
+                        style={{ width: '30px', height: '22px', border: 'none', cursor: 'pointer' }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Drop Shadow */}
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Shadow</label>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px', fontSize: '0.7rem' }}>
+                      <div>
+                        <span style={{ color: '#888' }}>X: {imageEditorData.shadowX}</span>
+                        <input type="range" min="-20" max="20" value={imageEditorData.shadowX}
+                          onChange={e => setImageEditorData(prev => ({ ...prev, shadowX: parseInt(e.target.value) }))}
+                          style={{ width: '100%' }} />
+                      </div>
+                      <div>
+                        <span style={{ color: '#888' }}>Y: {imageEditorData.shadowY}</span>
+                        <input type="range" min="-20" max="20" value={imageEditorData.shadowY}
+                          onChange={e => setImageEditorData(prev => ({ ...prev, shadowY: parseInt(e.target.value) }))}
+                          style={{ width: '100%' }} />
+                      </div>
+                      <div>
+                        <span style={{ color: '#888' }}>Blur: {imageEditorData.shadowBlur}</span>
+                        <input type="range" min="0" max="30" value={imageEditorData.shadowBlur}
+                          onChange={e => setImageEditorData(prev => ({ ...prev, shadowBlur: parseInt(e.target.value) }))}
+                          style={{ width: '100%' }} />
+                      </div>
+                      <div>
+                        <span style={{ color: '#888' }}>Color</span>
+                        <input type="color" value={imageEditorData.shadowColor.startsWith('rgba') ? '#000000' : imageEditorData.shadowColor}
+                          onChange={e => setImageEditorData(prev => ({ ...prev, shadowColor: e.target.value }))}
+                          style={{ width: '100%', height: '20px', border: 'none', cursor: 'pointer' }} />
+                      </div>
+                    </div>
+                  </div>
+
+                  <hr style={{ border: 'none', borderTop: '1px solid #444', margin: '10px 0' }} />
+                  <div style={{ fontSize: '0.75rem', color: '#888', fontWeight: 'bold', marginBottom: '8px' }}>🔄 TRANSFORM</div>
+
+                  {/* Rotation */}
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Rotation: {imageEditorData.rotation}°</label>
+                    <input
+                      type="range"
+                      min="0"
+                      max="360"
+                      value={imageEditorData.rotation}
+                      onChange={e => setImageEditorData(prev => ({ ...prev, rotation: parseInt(e.target.value) }))}
+                      style={{ width: '100%' }}
+                    />
+                  </div>
+
+                  {/* Flip Toggles */}
+                  <div style={{ display: 'flex', gap: '15px' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', color: '#ccc' }}>
+                      <input
+                        type="checkbox"
+                        checked={imageEditorData.flipH}
+                        onChange={e => setImageEditorData(prev => ({ ...prev, flipH: e.target.checked }))}
+                      />
+                      Flip H
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', color: '#ccc' }}>
+                      <input
+                        type="checkbox"
+                        checked={imageEditorData.flipV}
+                        onChange={e => setImageEditorData(prev => ({ ...prev, flipV: e.target.checked }))}
+                      />
+                      Flip V
+                    </label>
+                  </div>
+
+                  <hr style={{ border: 'none', borderTop: '1px solid #444', margin: '10px 0' }} />
+                  <div style={{ fontSize: '0.75rem', color: '#888', fontWeight: 'bold', marginBottom: '8px' }}>✏️ TEXT OVERLAY</div>
+
+                  {/* Text Overlay */}
+                  <div>
+                    <input
+                      type="text"
+                      placeholder="Extra text on image..."
+                      value={imageEditorData.textOverlay}
+                      onChange={e => setImageEditorData(prev => ({ ...prev, textOverlay: e.target.value }))}
+                      style={{ width: '100%', padding: '6px', background: '#333', color: '#fff', border: '1px solid #555', borderRadius: '4px', fontSize: '0.85rem' }}
+                    />
+                    <div style={{ display: 'flex', gap: '6px', marginTop: '6px', alignItems: 'center' }}>
+                      <input
+                        type="color"
+                        value={imageEditorData.textOverlayColor}
+                        onChange={e => setImageEditorData(prev => ({ ...prev, textOverlayColor: e.target.value }))}
+                        style={{ width: '30px', height: '22px', border: 'none', cursor: 'pointer' }}
+                      />
+                      <input
+                        type="range"
+                        min="8"
+                        max="32"
+                        value={imageEditorData.textOverlaySize}
+                        onChange={e => setImageEditorData(prev => ({ ...prev, textOverlaySize: parseInt(e.target.value) }))}
+                        style={{ flex: 1 }}
+                      />
+                      <span style={{ fontSize: '0.7rem', color: '#888' }}>{imageEditorData.textOverlaySize}px</span>
+                    </div>
+                    <div style={{ marginTop: '6px' }}>
+                      <label style={{ fontSize: '0.7rem', color: '#888' }}>Position:</label>
+                      <select
+                        value={imageEditorData.textPosition}
+                        onChange={e => setImageEditorData(prev => ({ ...prev, textPosition: e.target.value }))}
+                        style={{ width: '100%', padding: '3px', background: '#333', color: '#fff', border: '1px solid #555', borderRadius: '4px', fontSize: '0.8rem' }}
+                      >
+                        <option value="top-left">↖ Top Left</option>
+                        <option value="top-center">↑ Top Center</option>
+                        <option value="top-right">↗ Top Right</option>
+                        <option value="center-left">← Center Left</option>
+                        <option value="center">⊙ Center</option>
+                        <option value="center-right">→ Center Right</option>
+                        <option value="bottom-left">↙ Bottom Left</option>
+                        <option value="bottom-center">↓ Bottom Center</option>
+                        <option value="bottom-right">↘ Bottom Right</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Icon Overlay */}
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: '#aaa' }}>Icon Overlay</label>
+                    <select
+                      value={imageEditorData.iconOverlay}
+                      onChange={e => setImageEditorData(prev => ({ ...prev, iconOverlay: e.target.value }))}
+                      style={{ width: '100%', padding: '4px', background: '#333', color: '#fff', border: '1px solid #555', borderRadius: '4px' }}
+                    >
+                      <option value="">None</option>
+                      <option value="▶️">▶️ Play</option>
+                      <option value="⏸️">⏸️ Pause</option>
+                      <option value="⏹️">⏹️ Stop</option>
+                      <option value="🔴">🔴 Record</option>
+                      <option value="🎤">🎤 Mic</option>
+                      <option value="🎬">🎬 Clapper</option>
+                      <option value="📹">📹 Camera</option>
+                      <option value="🖥️">🖥️ Monitor</option>
+                      <option value="⚡">⚡ Power</option>
+                      <option value="🔊">🔊 Audio</option>
+                    </select>
+                    <div style={{ marginTop: '6px' }}>
+                      <label style={{ fontSize: '0.7rem', color: '#888' }}>Position:</label>
+                      <select
+                        value={imageEditorData.iconPosition}
+                        onChange={e => setImageEditorData(prev => ({ ...prev, iconPosition: e.target.value }))}
+                        style={{ width: '100%', padding: '3px', background: '#333', color: '#fff', border: '1px solid #555', borderRadius: '4px', fontSize: '0.8rem' }}
+                      >
+                        <option value="top-left">↖ Top Left</option>
+                        <option value="top-center">↑ Top Center</option>
+                        <option value="top-right">↗ Top Right</option>
+                        <option value="center-left">← Center Left</option>
+                        <option value="center">⊙ Center</option>
+                        <option value="center-right">→ Center Right</option>
+                        <option value="bottom-left">↙ Bottom Left</option>
+                        <option value="bottom-center">↓ Bottom Center</option>
+                        <option value="bottom-right">↘ Bottom Right</option>
+                      </select>
+                    </div>
+                    <div style={{ marginTop: '6px' }}>
+                      <label style={{ fontSize: '0.7rem', color: '#888' }}>Size: {imageEditorData.iconSize}px</label>
+                      <input
+                        type="range"
+                        min="12"
+                        max="64"
+                        value={imageEditorData.iconSize}
+                        onChange={e => setImageEditorData(prev => ({ ...prev, iconSize: parseInt(e.target.value) }))}
+                        style={{ width: '100%' }}
+                      />
+                    </div>
+                  </div>
+
+                </div>
+              </div>
+
+              <div className="modal-actions" style={{ marginTop: '20px' }}>
+                <button
+                  onClick={() => {
+                    setImageEditorData(prev => ({
+                      ...prev,
+                      image: '',
+                      offsetX: 50,
+                      offsetY: 50,
+                      scale: 100,
+                      grayscale: false,
+                      overlayColor: '#000000',
+                      overlayOpacity: 0,
+                      blur: 0,
+                      brightness: 100,
+                      contrast: 100
+                    }));
+                  }}
+                  className="btn-lg btn-secondary"
+                >
+                  Reset
+                </button>
+                <button onClick={() => setShowImageEditor(false)} className="btn-lg btn-secondary">Cancel</button>
+                <button
+                  onClick={() => {
+                    // Apply to builderProps
+                    setBuilderProps({
+                      ...builderProps,
+                      backgroundImage: imageEditorData.image,
+                      imagePosition: `${imageEditorData.offsetX}% ${imageEditorData.offsetY}%`,
+                      imageSize: `${imageEditorData.scale}%`,
+                      imageGrayscale: imageEditorData.grayscale,
+                      imageOverlayColor: imageEditorData.overlayColor,
+                      imageOverlayOpacity: imageEditorData.overlayOpacity,
+                      imageBlur: imageEditorData.blur,
+                      imageBrightness: imageEditorData.brightness,
+                      imageContrast: imageEditorData.contrast,
+                      // New v2 properties
+                      borderWidth: imageEditorData.borderWidth,
+                      borderColor: imageEditorData.borderColor,
+                      borderStyle: imageEditorData.borderStyle,
+                      glowColor: imageEditorData.glowColor,
+                      glowSize: imageEditorData.glowSize,
+                      shadowX: imageEditorData.shadowX,
+                      shadowY: imageEditorData.shadowY,
+                      shadowBlur: imageEditorData.shadowBlur,
+                      shadowColor: imageEditorData.shadowColor,
+                      rotation: imageEditorData.rotation,
+                      flipH: imageEditorData.flipH,
+                      flipV: imageEditorData.flipV,
+                      saturation: imageEditorData.saturation,
+                      hueRotate: imageEditorData.hueRotate,
+                      iconOverlay: imageEditorData.iconOverlay,
+                      iconPosition: imageEditorData.iconPosition,
+                      iconSize: imageEditorData.iconSize,
+                      textOverlay: imageEditorData.textOverlay,
+                      textOverlayColor: imageEditorData.textOverlayColor,
+                      textOverlaySize: imageEditorData.textOverlaySize,
+                      textPosition: imageEditorData.textPosition,
+                      opacity: imageEditorData.opacity
+                    });
+                    setShowImageEditor(false);
+                  }}
+                  className="btn-lg btn-primary"
+                >
+                  Apply
+                </button>
               </div>
             </div>
-
-            <div className="modal-actions" style={{ marginTop: '20px' }}>
-              <button
-                onClick={() => {
-                  setImageEditorData(prev => ({
-                    ...prev,
-                    image: '',
-                    offsetX: 50,
-                    offsetY: 50,
-                    scale: 100,
-                    grayscale: false,
-                    overlayColor: '#000000',
-                    overlayOpacity: 0,
-                    blur: 0,
-                    brightness: 100,
-                    contrast: 100
-                  }));
-                }}
-                className="btn-lg btn-secondary"
-              >
-                Reset
-              </button>
-              <button onClick={() => setShowImageEditor(false)} className="btn-lg btn-secondary">Cancel</button>
-              <button
-                onClick={() => {
-                  // Apply to builderProps
-                  setBuilderProps({
-                    ...builderProps,
-                    backgroundImage: imageEditorData.image,
-                    imagePosition: `${imageEditorData.offsetX}% ${imageEditorData.offsetY}%`,
-                    imageSize: `${imageEditorData.scale}%`,
-                    imageGrayscale: imageEditorData.grayscale,
-                    imageOverlayColor: imageEditorData.overlayColor,
-                    imageOverlayOpacity: imageEditorData.overlayOpacity,
-                    imageBlur: imageEditorData.blur,
-                    imageBrightness: imageEditorData.brightness,
-                    imageContrast: imageEditorData.contrast,
-                    // New v2 properties
-                    borderWidth: imageEditorData.borderWidth,
-                    borderColor: imageEditorData.borderColor,
-                    borderStyle: imageEditorData.borderStyle,
-                    glowColor: imageEditorData.glowColor,
-                    glowSize: imageEditorData.glowSize,
-                    shadowX: imageEditorData.shadowX,
-                    shadowY: imageEditorData.shadowY,
-                    shadowBlur: imageEditorData.shadowBlur,
-                    shadowColor: imageEditorData.shadowColor,
-                    rotation: imageEditorData.rotation,
-                    flipH: imageEditorData.flipH,
-                    flipV: imageEditorData.flipV,
-                    saturation: imageEditorData.saturation,
-                    hueRotate: imageEditorData.hueRotate,
-                    iconOverlay: imageEditorData.iconOverlay,
-                    iconPosition: imageEditorData.iconPosition,
-                    iconSize: imageEditorData.iconSize,
-                    textOverlay: imageEditorData.textOverlay,
-                    textOverlayColor: imageEditorData.textOverlayColor,
-                    textOverlaySize: imageEditorData.textOverlaySize,
-                    textPosition: imageEditorData.textPosition,
-                    opacity: imageEditorData.opacity
-                  });
-                  setShowImageEditor(false);
-                }}
-                className="btn-lg btn-primary"
-              >
-                Apply
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        )
+      }
 
       {/* === DEBUG PANEL === */}
-      {showDebugPanel && (
-        <div style={{
-          position: 'fixed',
-          bottom: 0,
-          left: 0,
-          right: 0,
-          height: '250px',
-          background: 'rgba(0, 0, 0, 0.95)',
-          borderTop: '2px solid #ff9800',
-          zIndex: 10000,
-          display: 'flex',
-          flexDirection: 'column',
-          fontFamily: 'monospace',
-          fontSize: '11px'
-        }}>
-          {/* Header */}
+      {
+        showDebugPanel && (
           <div style={{
+            position: 'fixed',
+            bottom: 0,
+            left: 0,
+            right: 0,
+            height: '250px',
+            background: 'rgba(0, 0, 0, 0.95)',
+            borderTop: '2px solid #ff9800',
+            zIndex: 10000,
             display: 'flex',
-            alignItems: 'center',
-            padding: '8px 12px',
-            background: '#1a1a1a',
-            borderBottom: '1px solid #333',
-            gap: '10px'
+            flexDirection: 'column',
+            fontFamily: 'monospace',
+            fontSize: '11px'
           }}>
-            <span style={{ color: '#ff9800', fontWeight: 'bold' }}>🐛 Debug Console</span>
-            <span style={{ color: '#666' }}>|</span>
-            <span style={{ color: '#4caf50' }}>INFO: {debugLogs.filter(l => l.type === 'INFO' || l.type === 'ACTION').length}</span>
-            <span style={{ color: '#f44336' }}>ERRORS: {debugLogs.filter(l => l.type === 'ERROR' || l.type === 'EXCEPTION' || l.type === 'PROMISE_REJECTION').length}</span>
-            <button
-              onClick={() => setDebugLogs([])}
-              style={{ marginLeft: 'auto', padding: '4px 8px', background: '#333', border: '1px solid #555', color: '#ccc', borderRadius: '4px', cursor: 'pointer' }}
-            >
-              🗑️ Clear
-            </button>
-            <button
-              onClick={() => setShowDebugPanel(false)}
-              style={{ padding: '4px 8px', background: '#333', border: '1px solid #555', color: '#ccc', borderRadius: '4px', cursor: 'pointer' }}
-            >
-              ✕ Close
-            </button>
+            {/* Header */}
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              padding: '8px 12px',
+              background: '#1a1a1a',
+              borderBottom: '1px solid #333',
+              gap: '10px'
+            }}>
+              <span style={{ color: '#ff9800', fontWeight: 'bold' }}>🐛 Debug Console</span>
+              <span style={{ color: '#666' }}>|</span>
+              <span style={{ color: '#4caf50' }}>INFO: {debugLogs.filter(l => l.type === 'INFO' || l.type === 'ACTION').length}</span>
+              <span style={{ color: '#f44336' }}>ERRORS: {debugLogs.filter(l => l.type === 'ERROR' || l.type === 'EXCEPTION' || l.type === 'PROMISE_REJECTION').length}</span>
+              <button
+                onClick={() => setDebugLogs([])}
+                style={{ marginLeft: 'auto', padding: '4px 8px', background: '#333', border: '1px solid #555', color: '#ccc', borderRadius: '4px', cursor: 'pointer' }}
+              >
+                🗑️ Clear
+              </button>
+              <button
+                onClick={() => setShowDebugPanel(false)}
+                style={{ padding: '4px 8px', background: '#333', border: '1px solid #555', color: '#ccc', borderRadius: '4px', cursor: 'pointer' }}
+              >
+                ✕ Close
+              </button>
+            </div>
+            {/* Log List */}
+            <div style={{ flex: 1, overflow: 'auto', padding: '8px' }}>
+              {debugLogs.length === 0 && (
+                <div style={{ color: '#666', textAlign: 'center', marginTop: '20px' }}>Nenhum log ainda...</div>
+              )}
+              {debugLogs.slice().reverse().map((log, i) => (
+                <div key={i} style={{
+                  padding: '3px 6px',
+                  borderBottom: '1px solid #222',
+                  color: log.type === 'ERROR' || log.type === 'EXCEPTION' || log.type === 'PROMISE_REJECTION' ? '#f44336'
+                    : log.type === 'ACTION' ? '#2196f3'
+                      : '#8bc34a'
+                }}>
+                  <span style={{ color: '#666', marginRight: '8px' }}>{log.timestamp.split('T')[1].split('.')[0]}</span>
+                  <span style={{
+                    background: log.type === 'ERROR' || log.type === 'EXCEPTION' ? '#5c1111' : '#222',
+                    padding: '1px 4px',
+                    borderRadius: '3px',
+                    marginRight: '8px',
+                    fontSize: '10px'
+                  }}>{log.type}</span>
+                  <span>{log.message}</span>
+                </div>
+              ))}
+            </div>
           </div>
-          {/* Log List */}
-          <div style={{ flex: 1, overflow: 'auto', padding: '8px' }}>
-            {debugLogs.length === 0 && (
-              <div style={{ color: '#666', textAlign: 'center', marginTop: '20px' }}>Nenhum log ainda...</div>
-            )}
-            {debugLogs.slice().reverse().map((log, i) => (
-              <div key={i} style={{
-                padding: '3px 6px',
-                borderBottom: '1px solid #222',
-                color: log.type === 'ERROR' || log.type === 'EXCEPTION' || log.type === 'PROMISE_REJECTION' ? '#f44336'
-                  : log.type === 'ACTION' ? '#2196f3'
-                    : '#8bc34a'
-              }}>
-                <span style={{ color: '#666', marginRight: '8px' }}>{log.timestamp.split('T')[1].split('.')[0]}</span>
-                <span style={{
-                  background: log.type === 'ERROR' || log.type === 'EXCEPTION' ? '#5c1111' : '#222',
-                  padding: '1px 4px',
-                  borderRadius: '3px',
-                  marginRight: '8px',
-                  fontSize: '10px'
-                }}>{log.type}</span>
-                <span>{log.message}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+        )
+      }
 
       <style>{`
         .tool-btn { 

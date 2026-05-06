@@ -24,23 +24,28 @@ export interface VmixInput {
     previewOverlays: boolean[]; // [Overlay1, Overlay2, Overlay3, Overlay4] (Preview)
 }
 
-// Backend middleware URL
-export const DEFAULT_VMIX_URL = 'http://localhost:3001/api';
+export const DEFAULT_VMIX_URL = '/api';
 
 export class VmixController {
     baseUrl: string;
 
     constructor(baseUrl: string = '') {
         // We default to our local middleware which handles the CORS and file serving
-        this.baseUrl = baseUrl || 'http://localhost:3001/api';
+        this.baseUrl = baseUrl || '/api';
     }
 
     private getApiUrl(): URL {
-        // If the user overrides the IP, we might want to bypass our middleware if they want direct connection
-        // BUT, for our thumbnails to work, we really want to use our middleware.
-        // For now, let's assume if it is localhost, we use our middleware.
-
         let urlStr = this.baseUrl;
+
+        // Route standard local vMix addresses through Vite proxy to avoid CORS
+        if (urlStr === 'http://127.0.0.1:8088' || urlStr === 'http://localhost:8088' || urlStr === '127.0.0.1:8088' || urlStr === 'localhost:8088' || urlStr.includes('3001')) {
+            urlStr = '/api';
+        }
+
+        if (urlStr.startsWith('/')) {
+            return new URL(urlStr, window.location.origin);
+        }
+
         if (!urlStr.includes('://')) {
             urlStr = 'http://' + urlStr;
         }

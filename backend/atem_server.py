@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import os
 import uvicorn
@@ -10,8 +11,7 @@ from starlette.middleware.cors import CORSMiddleware
 import PyATEMMax
 
 # Configuration
-CONFIG_PATH = os.path.join(os.path.dirname(__file__), 'config.json')
-ATEM_IP = "127.0.0.1"
+ATEM_IP = os.environ.get('ATEM_IP', "10.90.1.210")
 
 # Global State
 switcher = PyATEMMax.ATEMMax()
@@ -19,13 +19,7 @@ is_connected = False
 
 def load_config():
     global ATEM_IP
-    try:
-        with open(CONFIG_PATH, 'r') as f:
-            config = json.load(f)
-            ATEM_IP = config.get('atem', {}).get('ip_address', ATEM_IP)
-            print(f"Config loaded. ATEM IP: {ATEM_IP}")
-    except Exception as e:
-        print(f"Config load failed: {e}. Using default IP.")
+    print(f"Config loaded via environment. ATEM IP: {ATEM_IP}")
 
 async def atem_connection_loop():
     global is_connected
@@ -211,7 +205,13 @@ routes = [
 def start_background_loop():
     asyncio.create_task(atem_connection_loop())
 
-app = Starlette(debug=True, routes=routes, middleware=middleware, on_startup=[load_config, start_background_loop])
+@asynccontextmanager
+async def lifespan(app):
+    load_config()
+    start_background_loop()
+    yield
+
+app = Starlette(debug=True, routes=routes, middleware=middleware, lifespan=lifespan)
 
 
 if __name__ == "__main__":
