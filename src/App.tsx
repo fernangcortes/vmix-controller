@@ -11,6 +11,7 @@ import { TitleListWidget } from './components/TitleListWidget';
 import { LabelWidget } from './components/LabelWidget';
 import { GroupWidget } from './components/GroupWidget';
 import { TimelineWidget } from './components/TimelineWidget';
+import Sidebar from './components/Sidebar';
 import { Widget, WidgetType } from './types';
 import { getPositionStyle } from './utils/styles';
 import Xarrow from 'react-xarrows';
@@ -59,6 +60,10 @@ class ErrorBoundary extends Component<{ children: React.ReactNode }, { hasError:
 export const vmix = new VmixController();
 
 function AppContent() {
+  // --- Popout Mode Check ---
+  const searchParams = new URLSearchParams(window.location.search);
+  const popoutId = searchParams.get('popout');
+
   // --- State Definitions ---
   const [status, setStatus] = useState('Checking...');
   const [editMode, setEditMode] = useState(false);
@@ -198,7 +203,7 @@ function AppContent() {
 
   // Capture global errors
   useEffect(() => {
-    // Override console.error
+    if (popoutId) return; // Don't sync or handle global errors in popout mode yet
     const originalError = console.error;
     console.error = (...args) => {
       addDebugLog('ERROR', args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' '));
@@ -441,7 +446,7 @@ function AppContent() {
           setStatus('Connected');
           setInputs(state.inputs);
         } else {
-          setStatus(prev => prev === 'Connected' ? 'Disconnected' : prev);
+          setStatus('Disconnected');
         }
       } catch (e) {
         setStatus('Disconnected');
@@ -500,7 +505,6 @@ function AppContent() {
           await fetch(`http://localhost:3001/api/atem/cut`, {
             method: 'POST', body: JSON.stringify({ input: inputId }), headers: { 'Content-Type': 'application/json' }
           });
-          // check(); // Optimistic update or wait for poll
         } catch (e) { console.error("ATEM Cut Failed", e); }
       }
       return;
@@ -514,10 +518,29 @@ function AppContent() {
           await fetch(`http://localhost:3001/api/atem/preview`, {
             method: 'POST', body: JSON.stringify({ input: inputId }), headers: { 'Content-Type': 'application/json' }
           });
-          // check();
         } catch (e) { console.error("ATEM Preview Failed", e); }
       }
       return;
+    }
+
+    if (func === 'AtemCutTransition' || (func === 'Cut' && atemState?.connected)) {
+      try {
+        console.log("ATEM Cut Transition (Swap PGM/PVW)");
+        await fetch(`http://localhost:3001/api/atem/cut`, {
+          method: 'POST', body: JSON.stringify({}), headers: { 'Content-Type': 'application/json' }
+        });
+      } catch (e) { console.error("ATEM Cut Transition Failed", e); }
+      if (func === 'AtemCutTransition') return;
+    }
+
+    if (func === 'AtemAuto' || (func === 'Fade' && atemState?.connected)) {
+      try {
+        console.log("ATEM Auto/Fade Transition");
+        await fetch(`http://localhost:3001/api/atem/auto`, {
+          method: 'POST', body: JSON.stringify({}), headers: { 'Content-Type': 'application/json' }
+        });
+      } catch (e) { console.error("ATEM Auto/Fade Transition Failed", e); }
+      if (func === 'AtemAuto') return;
     }
 
     // --- HYBRID CUT ---
@@ -542,6 +565,54 @@ function AppContent() {
       } catch (e) {
         console.error("Hybrid Cut Failed", e);
       }
+      return;
+    }
+
+    // --- PLAY TIMELINE ---
+    if (func === 'PlayTimeline') {
+      const { timelineId } = params;
+      const tl = widgets.find(w => w.i === timelineId);
+      if (!tl) return;
+
+      const children = widgets.filter(w => w.props.attachedTo === timelineId);
+      if (children.length === 0) return;
+
+      // Find root (no prev or prev is not in this timeline)
+      let current = children.find(w => !w.props.prevWidgetId || !children.some(c => c.i === w.props.prevWidgetId));
+      if (!current) current = children[0];
+
+      const runChain = async (node: Widget) => {
+        // Highlight current step visually
+        setWidgets(prev => prev.map(w => ({
+            ...w, 
+            props: { ...w.props, isExecuting: w.i === node.i }
+        })));
+
+        // Execute node's specific action
+        if (node.props.func) {
+            await handleAction(node.props.func, node.props.params || {});
+        }
+
+        // Wait for delay if any
+        const delay = node.props.delay || 1000;
+        await new Promise(r => setTimeout(r, delay));
+
+        // Next?
+        const nextId = node.props.nextWidgetId;
+        const nextNode = children.find(c => c.i === nextId);
+        
+        if (nextNode) {
+            await runChain(nextNode);
+        } else {
+            // End of timeline
+            setWidgets(prev => prev.map(w => ({
+                ...w, 
+                props: { ...w.props, isExecuting: false }
+            })));
+        }
+      };
+
+      runChain(current);
       return;
     }
 
@@ -886,6 +957,9 @@ function AppContent() {
     } else if (type === 'timeline') {
       newWidget.props = { label: 'TIMELINE', background: 'rgba(0, 0, 0, 0.4)', borderWidth: 2, borderColor: '#ff9800', borderStyle: 'solid', zIndex: 0, currentStep: 0 };
       newWidget.w = 300; newWidget.h = 400;
+    } else if (type === 'ptz') {
+      newWidget.props = { zIndex: 1 };
+      newWidget.w = 340; newWidget.h = 420;
     }
 
     // Stack below
@@ -908,6 +982,68 @@ function AppContent() {
     logUserAction('REMOVE_WIDGET', { id });
     saveLayout(widgets.filter(w => w.i !== id));
     setSelectedWidgetIds(prev => prev.filter(i => i !== id));
+  };
+
+  // --- Node Management (Sidebar) ---
+  const clearAllNodes = () => {
+    if (!confirm('Clear ALL node connections?')) return;
+    logUserAction('CLEAR_ALL_NODES');
+    const cleared = widgets.map(w => ({
+      ...w,
+      props: { ...w.props, prevWidgetId: null, nextWidgetId: null }
+    }));
+    saveLayout(cleared);
+  };
+
+  const clearWidgetNodes = (id: string) => {
+    logUserAction('CLEAR_WIDGET_NODES', { id });
+    const updated = widgets.map(w => {
+      if (w.i === id) return { ...w, props: { ...w.props, prevWidgetId: null, nextWidgetId: null, attachedTo: '' } };
+      if (w.props.prevWidgetId === id) return { ...w, props: { ...w.props, prevWidgetId: null } };
+      if (w.props.nextWidgetId === id) return { ...w, props: { ...w.props, nextWidgetId: null } };
+      return w;
+    });
+    saveLayout(updated);
+  };
+
+  const reorderTimelineStep = (timelineId: string, fromIndex: number, toIndex: number) => {
+    logUserAction('REORDER_TIMELINE', { timelineId, fromIndex, toIndex });
+    const attached = widgets.filter(w => w.props.attachedTo === timelineId);
+    // Build ordered list
+    let ordered = [...attached].sort((a, b) => a.y - b.y);
+    // Try chain-based order if available
+    let root = ordered.find(w => !w.props.prevWidgetId || !attached.some(aw => aw.i === w.props.prevWidgetId));
+    if (root) {
+      const chain: typeof ordered = [];
+      let curr: typeof root | undefined = root;
+      const visited = new Set<string>();
+      while (curr && !visited.has(curr.i)) {
+        chain.push(curr);
+        visited.add(curr.i);
+        curr = attached.find(w => w.i === curr!.props.nextWidgetId);
+      }
+      attached.forEach(w => { if (!visited.has(w.i)) chain.push(w); });
+      if (chain.length === attached.length) ordered = chain;
+    }
+
+    // Swap
+    const [moved] = ordered.splice(fromIndex, 1);
+    ordered.splice(toIndex, 0, moved);
+
+    // Rebuild chain
+    const newWidgets = widgets.map(w => {
+      if (w.props.attachedTo !== timelineId) return w;
+      const idx = ordered.findIndex(o => o.i === w.i);
+      return {
+        ...w,
+        props: {
+          ...w.props,
+          prevWidgetId: idx > 0 ? ordered[idx - 1].i : null,
+          nextWidgetId: idx < ordered.length - 1 ? ordered[idx + 1].i : null
+        }
+      };
+    });
+    saveLayout(newWidgets);
   };
 
   const openWidgetSettings = (w: Widget) => {
@@ -958,9 +1094,13 @@ function AppContent() {
   const handleMouseUp = (e?: React.MouseEvent) => {
     if (drawingArrowFrom) {
       if (hoveredNode && hoveredNode !== drawingArrowFrom) {
-        // Set the connection
-        setWidgetDate(drawingArrowFrom, 'nextWidgetId', hoveredNode);
-        setWidgetDate(hoveredNode, 'prevWidgetId', drawingArrowFrom);
+        // Batch both updates into a single saveLayout to prevent race condition
+        const updated = widgets.map(w => {
+          if (w.i === drawingArrowFrom) return { ...w, props: { ...w.props, nextWidgetId: hoveredNode } };
+          if (w.i === hoveredNode) return { ...w, props: { ...w.props, prevWidgetId: drawingArrowFrom } };
+          return w;
+        });
+        saveLayout(updated);
       }
       setDrawingArrowFrom(null);
     }
@@ -1028,46 +1168,44 @@ function AppContent() {
   };
 
 
+  // --- POP-OUT RENDERING ---
+  if (popoutId) {
+    const target = widgets.find(w => w.i === popoutId);
+    if (target) {
+      return (
+        <div style={{ width: '100vw', height: '100vh', background: 'var(--bg-app)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div style={{ width: target.w, height: target.h }}>
+            {renderWidget(target)}
+          </div>
+        </div>
+      );
+    }
+    return <div style={{ color: '#fff', padding: '20px' }}>Widget [{popoutId}] not found.</div>;
+  }
+
   return (
     <div style={{
-      width: '100vw', height: '100vh', background: '#121212', color: '#e0e0e0', overflow: 'hidden',
-      display: 'flex', flexDirection: 'column', fontFamily: 'Inter, system-ui, sans-serif'
+      width: '100vw', minHeight: '100vh', background: 'var(--bg-app)', color: 'var(--text-primary)', overflow: 'hidden',
+      display: 'flex', flexDirection: 'column', fontFamily: 'var(--font-base)'
     }}>
-      {/* Toolbar */}
+      {/* Top Toolbar — compact */}
       <div style={{
-        height: '40px', background: '#1e1e1e', borderBottom: '1px solid #333',
-        display: 'flex', alignItems: 'center', padding: '0 10px', gap: '10px'
+        height: '32px', background: 'var(--bg-panel)', borderBottom: '1px solid rgba(255,255,255,0.06)',
+        display: 'flex', alignItems: 'center', padding: '0 8px', gap: '6px', zIndex: 600, position: 'relative'
       }}>
-        <div style={{ fontWeight: 'bold', marginRight: '20px' }}>vMix Canvas</div>
+        <div style={{ fontWeight: 700, fontSize: '10px', color: 'var(--text-muted)', letterSpacing: '1px', textTransform: 'uppercase', marginRight: '12px' }}>OMNIMIX</div>
 
         <button
           onClick={() => setEditMode(!editMode)}
           style={{
-            background: editMode ? 'var(--accent-warning)' : '#333', color: editMode ? '#000' : '#fff',
-            border: 'none', padding: '4px 12px', borderRadius: '4px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px'
+            background: editMode ? 'var(--accent-warning)' : 'var(--bg-surface)', color: editMode ? '#000' : 'var(--text-primary)',
+            border: '1px solid rgba(255,255,255,0.08)', padding: '2px 10px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', fontSize: '10px', fontWeight: 600
           }}
         >
-          {editMode ? <Edit size={16} /> : <MousePointer2 size={16} />}
+          {editMode ? <Edit size={12} /> : <MousePointer2 size={12} />}
           {editMode ? 'Done' : 'Edit'}
         </button>
-        <button onClick={() => addWidget('label')} style={{
-          background: '#444', border: 'none', color: '#fff', padding: '8px 12px', borderRadius: '4px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px'
-        }}>
-          <Type size={16} /> Label
-        </button>
-        <button onClick={() => {
-          setWidgets(prev => [...prev, {
-            i: Date.now().toString(),
-            type: 'preview',
-            x: 10, y: 10, w: 64, h: 36, // Much larger default size (approx 30% width on 200-col grid)
-            props: { inputKey: 'NDI', refreshRate: 0 }
-          }]);
-          setEditMode(true);
-        }} style={{
-          background: '#d32f2f', border: 'none', color: '#fff', padding: '8px 12px', borderRadius: '4px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px'
-        }}>
-          <Video size={16} /> Test NDI
-        </button>
+        {/* Label/NDI shortcuts removed — use Sidebar instead */}
 
         {editMode && (
           <>
@@ -1240,10 +1378,44 @@ function AppContent() {
           </>
         )}
 
-        <div style={{ marginLeft: 'auto', fontSize: '0.8rem', color: status === 'Connected' ? '#4caf50' : '#f44336' }}>
-          {status}
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <span style={{ fontSize: '9px', color: 'var(--text-muted)' }}>{widgets.length} widgets</span>
+          <span style={{ width: 6, height: 6, borderRadius: '50%', background: status === 'Connected' ? 'var(--accent-success)' : 'var(--accent-danger)' }} />
+          <span style={{ fontSize: '9px', color: status === 'Connected' ? 'var(--accent-success)' : 'var(--accent-danger)' }}>{status}</span>
         </div>
       </div>
+
+      {/* Sidebars */}
+      <Sidebar
+        side="left"
+        widgets={widgets}
+        editMode={editMode}
+        onAddWidget={addWidget}
+        onUpdateWidget={(id, updates) => updateWidget(id, updates)}
+        onRemoveWidget={removeWidget}
+        onClearAllNodes={clearAllNodes}
+        onClearWidgetNodes={clearWidgetNodes}
+        onReorderTimelineStep={reorderTimelineStep}
+        showDebugPanel={showDebugPanel}
+        onToggleDebugPanel={() => setShowDebugPanel(!showDebugPanel)}
+        debugLogs={debugLogs}
+        onClearDebugLogs={() => setDebugLogs([])}
+      />
+      <Sidebar
+        side="right"
+        widgets={widgets}
+        editMode={editMode}
+        onAddWidget={addWidget}
+        onUpdateWidget={(id, updates) => updateWidget(id, updates)}
+        onRemoveWidget={removeWidget}
+        onClearAllNodes={clearAllNodes}
+        onClearWidgetNodes={clearWidgetNodes}
+        onReorderTimelineStep={reorderTimelineStep}
+        showDebugPanel={showDebugPanel}
+        onToggleDebugPanel={() => setShowDebugPanel(!showDebugPanel)}
+        debugLogs={debugLogs}
+        onClearDebugLogs={() => setDebugLogs([])}
+      />
 
       {/* Outer wrapper to catch MouseUp/Leave globally for Marquee */}
 
@@ -1253,8 +1425,8 @@ function AppContent() {
         className="canvas-scroll-container"
         style={{
           flex: 1, display: 'flex', flexDirection: 'column',
-          width: '100%', height: 'calc(100vh - 40px)', position: 'relative',
-          overflowY: 'auto', overflowX: 'hidden'
+          width: '100%', minHeight: 'calc(100vh - 32px)', position: 'relative',
+          overflowY: 'auto', overflowX: 'auto'
         }}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
@@ -1368,12 +1540,12 @@ function AppContent() {
               }}
               minWidth={20}
               minHeight={20}
-              bounds="parent"
+              /* bounds removed — infinite canvas */
               disableDragging={false}
               enableResizing={true}
               dragGrid={isShiftDown ? [1, 1] : [20, 20]}
               resizeGrid={isShiftDown ? [1, 1] : [20, 20]}
-              style={{ zIndex: w.props.zIndex || 1 }}
+              style={{ zIndex: (w.type === 'group' || w.type === 'timeline') ? (w.props.zIndex ?? 0) : (w.props.zIndex || 10) }}
               onMouseDown={(e) => {
                 e.stopPropagation();
                 if (isShiftDown) {
@@ -1395,6 +1567,7 @@ function AppContent() {
                 <div style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', cursor: 'grab', zIndex: 99 }} />
                 {isSelected && (
                   <div style={{ position: 'absolute', top: -24, right: 0, display: 'flex', gap: '2px', zIndex: 100 }}>
+                    <button title="Pop-out to New Window" onClick={() => window.open(`${window.location.origin}${window.location.pathname}?popout=${w.i}`, '_blank', 'width=800,height=600')} style={{ background: '#673ab7', border: 'none', color: '#fff', width: '20px', height: '20px', cursor: 'pointer', fontSize: '10px' }}>⇗</button>
                     <button title="Bring to Front" onClick={() => bringToFront(w.i)} style={{ background: '#444', border: 'none', color: '#fff', width: '20px', height: '20px', cursor: 'pointer', fontSize: '9px' }}>▲</button>
                     <button title="Send to Back" onClick={() => sendToBack(w.i)} style={{ background: '#444', border: 'none', color: '#fff', width: '20px', height: '20px', cursor: 'pointer', fontSize: '9px' }}>▼</button>
                     <button onClick={() => openWidgetSettings(w)} style={{ background: '#2196f3', border: 'none', color: '#fff', width: '20px', height: '20px', cursor: 'pointer' }}>E</button>
@@ -1413,15 +1586,16 @@ function AppContent() {
                       onMouseLeave={() => setHoveredNode(null)}
                       onMouseDown={(e) => {
                         e.stopPropagation();
-                        const p = e.currentTarget.parentElement?.parentElement;
                         if (w.props.prevWidgetId) {
-                          // If they click left node, maybe they want to sever the connection or redraw
-                          setWidgetDate(w.i, 'prevWidgetId', null);
-                          // Sever the source's nextWidgetId too
-                          const source = widgets.find(sw => sw.i === w.props.prevWidgetId);
-                          if (source) setWidgetDate(source.i, 'nextWidgetId', null);
+                          // Sever connection: batch both updates
+                          const sourceId = w.props.prevWidgetId;
+                          const updated = widgets.map(x => {
+                            if (x.i === w.i) return { ...x, props: { ...x.props, prevWidgetId: null } };
+                            if (x.i === sourceId) return { ...x, props: { ...x.props, nextWidgetId: null } };
+                            return x;
+                          });
+                          saveLayout(updated);
                         } else {
-                          // Start drawing from left? Usually draw from right to left
                           setDrawingArrowFrom(w.i);
                         }
                       }}
@@ -1499,6 +1673,29 @@ function AppContent() {
       {drawingArrowFrom && (
         <div id="arrow-mouse-target" style={{ position: 'absolute', left: arrowMousePos.x, top: arrowMousePos.y, width: 1, height: 1, pointerEvents: 'none', zIndex: -1 }}></div>
       )}
+
+      {/* Draw established connections */}
+      {showNodes && widgets.map(w => {
+        if (w.props.nextWidgetId) {
+          return (
+            <Xarrow
+              key={`arrow-${w.i}-${w.props.nextWidgetId}`}
+              start={`node-right-${w.i}`}
+              end={`node-left-${w.props.nextWidgetId}`}
+              color="#3b82f6"
+              strokeWidth={2}
+              path="smooth"
+              headSize={4}
+              showHead={true}
+              passProps={{ 
+                  style: { cursor: 'pointer', pointerEvents: 'auto' },
+                  onClick: () => setEditingTransitionFor({ sourceId: w.i, targetId: w.props.nextWidgetId })
+              }}
+            />
+          );
+        }
+        return null;
+      })}
 
       {/* Draw active arrow when connecting */}
       {drawingArrowFrom && (
@@ -1670,17 +1867,17 @@ function AppContent() {
       {
         showBuilder && (
           <div className="modal-overlay">
-            <div className="modal-content">
-              <h3 className="modal-title">Edit Widget</h3>
+            <div className="modal-content" style={{ width: '450px', maxWidth: '95vw' }}>
+              <h3 className="modal-title">Widget Settings</h3>
 
-              <div style={{ maxHeight: '70vh', overflowY: 'auto', paddingRight: '10px' }}>
+              <div style={{ maxHeight: '75vh', overflowY: 'auto', paddingRight: '6px' }}>
 
                 {/* --- APPEARANCE --- */}
                 <div className="section-title">Appearance</div>
 
                 {/* Preview Specific Settings */}
                 {selectedWidgetIds.length === 1 && widgets.find(w => w.i === selectedWidgetIds[0])?.type === 'preview' && (
-                  <div style={{ background: '#252525', padding: '10px', borderRadius: '8px', marginBottom: '15px', border: '1px solid #333' }}>
+                  <div style={{ background: 'var(--bg-surface)', padding: '6px 8px', marginBottom: '8px', border: '1px solid rgba(255,255,255,0.06)' }}>
                     <div className="field-group">
                       <label>vMix Input to Preview</label>
                       <select
@@ -1705,7 +1902,7 @@ function AppContent() {
                         value={builderProps.refreshRate || 1000}
                         onChange={e => setBuilderProps({ ...builderProps, refreshRate: parseInt(e.target.value) })}
                       />
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#666' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '9px', color: 'var(--text-muted)' }}>
                         <span>Fast (0.5s)</span>
                         <span>Slow (5s)</span>
                       </div>
@@ -1726,13 +1923,13 @@ function AppContent() {
                         style={{ fontFamily: 'inherit' }}
                       />
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '15px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', marginBottom: '8px' }}>
                       <div>
-                        <label style={{ fontSize: '0.8rem', color: '#aaa', display: 'block', marginBottom: '5px' }}>Font Size</label>
+                        <label style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block', marginBottom: '2px' }}>Font Size</label>
                         <input type="number" className="input-lg" value={builderProps.fontSize || 16} onChange={e => setBuilderProps({ ...builderProps, fontSize: parseInt(e.target.value) })} />
                       </div>
                       <div>
-                        <label style={{ fontSize: '0.8rem', color: '#aaa', display: 'block', marginBottom: '5px' }}>Alignment</label>
+                        <label style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block', marginBottom: '2px' }}>Alignment</label>
                         <select className="input-lg" value={builderProps.textAlign || 'center'} onChange={e => setBuilderProps({ ...builderProps, textAlign: e.target.value })}>
                           <option value="left">Left</option>
                           <option value="center">Center</option>
@@ -1740,16 +1937,16 @@ function AppContent() {
                         </select>
                       </div>
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '15px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', marginBottom: '8px' }}>
                       <div>
-                        <label style={{ fontSize: '0.8rem', color: '#aaa', display: 'block', marginBottom: '5px' }}>Weight</label>
+                        <label style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block', marginBottom: '2px' }}>Weight</label>
                         <select className="input-lg" value={builderProps.fontWeight || 'normal'} onChange={e => setBuilderProps({ ...builderProps, fontWeight: e.target.value })}>
                           <option value="normal">Normal</option>
                           <option value="bold">Bold</option>
                         </select>
                       </div>
                       <div>
-                        <label style={{ fontSize: '0.8rem', color: '#aaa', display: 'block', marginBottom: '5px' }}>Style</label>
+                        <label style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block', marginBottom: '2px' }}>Style</label>
                         <select className="input-lg" value={builderProps.fontStyle || 'normal'} onChange={e => setBuilderProps({ ...builderProps, fontStyle: e.target.value })}>
                           <option value="normal">Normal</option>
                           <option value="italic">Italic</option>
@@ -1781,14 +1978,14 @@ function AppContent() {
                   if (!selW) return null;
                   if (selW.type === 'group') {
                     return (
-                      <div className="field-group" style={{ background: '#1a1a1a', padding: '10px', borderRadius: '4px', border: '1px solid #333' }}>
+                      <div className="field-group" style={{ background: 'var(--bg-surface)', padding: '6px 8px', border: '1px solid rgba(255,255,255,0.06)' }}>
                         <label>Number of Layers (Pages)</label>
                         <input type="number" className="input-lg" value={builderProps.layers || 1} onChange={e => setBuilderProps({ ...builderProps, layers: parseInt(e.target.value) })} min={1} max={10} />
                       </div>
                     );
                   } else {
                     return (
-                      <div style={{ background: '#1a1a1a', padding: '10px', borderRadius: '4px', border: '1px solid #333', marginBottom: '15px' }}>
+                      <div style={{ background: 'var(--bg-surface)', padding: '6px 8px', border: '1px solid rgba(255,255,255,0.06)', marginBottom: '8px' }}>
                         <div className="field-group" style={{ marginBottom: builderProps.attachedTo ? '10px' : '0' }}>
                           <label style={{ color: '#00e5ff' }}>Attach to Area / Group</label>
                           <select className="input-lg" value={builderProps.attachedTo || ''} onChange={e => setBuilderProps({ ...builderProps, attachedTo: e.target.value })}>
@@ -1815,9 +2012,9 @@ function AppContent() {
 
                 <div className="field-group">
                   <label>Background Color</label>
-                  <div style={{ display: 'flex', gap: '10px' }}>
-                    <input type="color" value={builderProps.background} onChange={e => setBuilderProps({ ...builderProps, background: e.target.value })} style={{ height: '45px', width: '100px', cursor: 'pointer', padding: 0, border: 'none', background: 'none' }} />
-                    <div style={{ flex: 1, display: 'flex', alignItems: 'center', background: '#2a2a2a', padding: '0 10px', borderRadius: '4px', color: '#888' }}>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <input type="color" value={builderProps.background} onChange={e => setBuilderProps({ ...builderProps, background: e.target.value })} style={{ height: '28px', width: '60px', cursor: 'pointer', padding: 0, border: 'none', background: 'none' }} />
+                    <div style={{ flex: 1, display: 'flex', alignItems: 'center', background: 'var(--bg-surface)', padding: '0 8px', color: 'var(--text-muted)', fontSize: '10px' }}>
                       {builderProps.background}
                     </div>
                   </div>
@@ -1857,33 +2054,21 @@ function AppContent() {
 
                     {/* Command Params */}
                     {(() => {
+                      const isAtemCmd = builderProps.command?.startsWith('Atem') || builderProps.command === 'HybridCut';
                       const cmd = VMIX_COMMANDS.find(c => c.name === builderProps.command);
                       if (cmd && cmd.params.length) {
                         return (
-                          <div style={{ background: '#252525', padding: '15px', borderRadius: '8px', border: '1px solid #333', marginBottom: '15px' }}>
+                          <div style={{ background: 'var(--bg-surface)', padding: '6px 8px', border: '1px solid rgba(255,255,255,0.06)', marginBottom: '8px' }}>
                             {cmd.params.map(p => (
-                              <div key={p.name} className="field-group" style={{ marginBottom: '10px' }}>
-                                <label style={{ color: '#aaa', fontSize: '0.8rem' }}>{p.name}</label>
-                                {p.name === 'Input' ? (
+                              <div key={p.name} className="field-group" style={{ marginBottom: '6px' }}>
+                                <label style={{ color: 'var(--text-muted)', fontSize: '10px' }}>
+                                  {(isAtemCmd && p.name === 'Input') ? 'ATEM Camera / Input' : p.name}
+                                </label>
+                                {(isAtemCmd && p.name === 'Input') || p.name === 'AtemInput' ? (
                                   <select
                                     className="input-lg"
-                                    style={{ fontSize: '0.9rem', padding: '8px' }}
-                                    value={builderProps.params?.[p.name] || ''}
-                                    onChange={e => setBuilderProps({
-                                      ...builderProps,
-                                      params: { ...builderProps.params, [p.name]: e.target.value }
-                                    })}
-                                  >
-                                    <option value="">Select Input</option>
-                                    {inputs.map(i => (
-                                      <option key={i.key} value={i.key}>{i.number} - {i.shortTitle || i.title}</option>
-                                    ))}
-                                  </select>
-                                ) : p.name === 'AtemInput' ? (
-                                  <select
-                                    className="input-lg"
-                                    style={{ fontSize: '0.9rem', padding: '8px' }}
-                                    value={builderProps.params?.[p.name] || ''}
+                                    style={{ fontSize: '11px', padding: '5px 8px' }}
+                                    value={builderProps.params?.[p.name] !== undefined ? String(builderProps.params[p.name]) : ''}
                                     onChange={e => setBuilderProps({
                                       ...builderProps,
                                       params: { ...builderProps.params, [p.name]: e.target.value }
@@ -1891,19 +2076,34 @@ function AppContent() {
                                   >
                                     <option value="">Select ATEM Camera</option>
                                     {atemInputs.map(i => (
-                                      <option key={i.id} value={i.id}>{i.id}: {i.name}</option>
+                                      <option key={i.id} value={String(i.id)}>Camera {i.id}: {i.name}</option>
                                     ))}
-                                    <option value="0">Black</option>
-                                    <option value="1000">Bars</option>
-                                    <option value="2001">Color 1</option>
-                                    <option value="2002">Color 2</option>
-                                    <option value="3010">Media Player 1</option>
-                                    <option value="3020">Media Player 2</option>
+                                    <option value="0">0: Black</option>
+                                    <option value="1000">1000: Color Bars</option>
+                                    <option value="2001">2001: Color 1</option>
+                                    <option value="2002">2002: Color 2</option>
+                                    <option value="3010">3010: Media Player 1</option>
+                                    <option value="3020">3020: Media Player 2</option>
+                                  </select>
+                                ) : p.name === 'Input' ? (
+                                  <select
+                                    className="input-lg"
+                                    style={{ fontSize: '11px', padding: '5px 8px' }}
+                                    value={builderProps.params?.[p.name] || ''}
+                                    onChange={e => setBuilderProps({
+                                      ...builderProps,
+                                      params: { ...builderProps.params, [p.name]: e.target.value }
+                                    })}
+                                  >
+                                    <option value="">Select vMix Input</option>
+                                    {inputs.map(i => (
+                                      <option key={i.key} value={i.key}>{i.number} - {i.shortTitle || i.title}</option>
+                                    ))}
                                   </select>
                                 ) : (
                                   <input
                                     className="input-lg"
-                                    style={{ fontSize: '0.9rem', padding: '8px' }}
+                                    style={{ fontSize: '11px', padding: '5px 8px' }}
                                     type={p.type === 'number' ? 'number' : 'text'}
                                     value={builderProps.params?.[p.name] || ''}
                                     onChange={e => setBuilderProps({
@@ -1927,7 +2127,7 @@ function AppContent() {
                       <span>Show Overlay Strip (1-4)</span>
                       <input
                         type="checkbox"
-                        style={{ width: '20px', height: '20px' }}
+                        style={{ width: '14px', height: '14px' }}
                         checked={builderProps.showOverlays || false}
                         onChange={e => setBuilderProps({ ...builderProps, showOverlays: e.target.checked })}
                       />
@@ -1937,7 +2137,7 @@ function AppContent() {
                       <span>Show Preview Row (PREV)</span>
                       <input
                         type="checkbox"
-                        style={{ width: '20px', height: '20px' }}
+                        style={{ width: '14px', height: '14px' }}
                         checked={builderProps.showPreview || false}
                         onChange={e => setBuilderProps({ ...builderProps, showPreview: e.target.checked })}
                       />
@@ -1947,7 +2147,7 @@ function AppContent() {
                       <span>Force Auto Play</span>
                       <input
                         type="checkbox"
-                        style={{ width: '20px', height: '20px' }}
+                        style={{ width: '14px', height: '14px' }}
                         checked={builderProps.options?.forcePlay || false}
                         onChange={e => setBuilderProps({
                           ...builderProps,
@@ -1960,7 +2160,7 @@ function AppContent() {
                       <span>Force Restart</span>
                       <input
                         type="checkbox"
-                        style={{ width: '20px', height: '20px' }}
+                        style={{ width: '14px', height: '14px' }}
                         checked={builderProps.options?.restart || false}
                         onChange={e => setBuilderProps({
                           ...builderProps,
@@ -1980,7 +2180,7 @@ function AppContent() {
                     className="input-lg"
                     value={builderProps.shape || 'rounded'}
                     onChange={e => setBuilderProps({ ...builderProps, shape: e.target.value })}
-                    style={{ fontSize: '0.9rem', padding: '8px', background: '#2a2a2a', color: '#fff', border: '1px solid #444', borderRadius: '6px', width: '100%' }}
+                    style={{ fontSize: '11px', padding: '5px 8px', background: 'var(--bg-surface)', color: 'var(--text-primary)', border: '1px solid rgba(255,255,255,0.08)', width: '100%' }}
                   >
                     <option value="rectangle">Rectangle (Sharp)</option>
                     <option value="rounded">Rounded</option>
@@ -2004,12 +2204,12 @@ function AppContent() {
                           reader.readAsDataURL(file);
                         }
                       }}
-                      style={{ flex: 1, fontSize: '0.8rem', color: '#aaa' }}
+                      style={{ flex: 1, fontSize: '10px', color: 'var(--text-muted)' }}
                     />
                     {builderProps.backgroundImage && (
                       <button
                         onClick={() => setBuilderProps({ ...builderProps, backgroundImage: '', imageOverlayColor: '', imageOverlayOpacity: 0, imageGrayscale: false })}
-                        style={{ background: '#d32f2f', color: '#fff', border: 'none', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem' }}
+                        style={{ background: 'var(--accent-danger)', color: '#fff', border: 'none', padding: '2px 6px', cursor: 'pointer', fontSize: '10px' }}
                       >
                         Clear
                       </button>
@@ -2063,13 +2263,13 @@ function AppContent() {
                       });
                       setShowImageEditor(true);
                     }}
-                    style={{ marginTop: '8px', width: '100%', background: '#2196f3', color: '#fff', border: 'none', padding: '8px', borderRadius: '6px', cursor: 'pointer', fontSize: '0.85rem', fontWeight: 'bold' }}
+                    style={{ marginTop: '6px', width: '100%', background: 'var(--accent-primary)', color: '#fff', border: 'none', padding: '5px', cursor: 'pointer', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase' as const, letterSpacing: '0.5px' }}
                   >
                     🖼️ Open Advanced Image Editor
                   </button>
                   {builderProps.backgroundImage && (
-                    <div style={{ marginTop: '10px', padding: '10px', background: '#1a1a1a', borderRadius: '6px', border: '1px solid #333' }}>
-                      <div style={{ position: 'relative', width: '100%', height: '80px', overflow: 'hidden', borderRadius: '4px', marginBottom: '10px' }}>
+                    <div style={{ marginTop: '6px', padding: '6px', background: 'var(--bg-surface)', border: '1px solid rgba(255,255,255,0.06)' }}>
+                      <div style={{ position: 'relative', width: '100%', height: '60px', overflow: 'hidden', marginBottom: '6px' }}>
                         <img
                           src={builderProps.backgroundImage}
                           alt="Preview"
@@ -2090,13 +2290,13 @@ function AppContent() {
                         )}
                       </div>
 
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
                         <div>
-                          <label style={{ fontSize: '0.75rem', color: '#888' }}>Size</label>
+                          <label style={{ fontSize: '9px', color: 'var(--text-muted)' }}>Size</label>
                           <select
                             value={builderProps.imageSize || 'cover'}
                             onChange={e => setBuilderProps({ ...builderProps, imageSize: e.target.value })}
-                            style={{ width: '100%', padding: '4px', background: '#2a2a2a', color: '#fff', border: '1px solid #444', borderRadius: '4px', fontSize: '0.8rem' }}
+                            style={{ width: '100%', padding: '3px', background: 'var(--bg-app)', color: 'var(--text-primary)', border: '1px solid rgba(255,255,255,0.08)', fontSize: '10px' }}
                           >
                             <option value="cover">Cover (Fill)</option>
                             <option value="contain">Contain (Fit)</option>
@@ -2107,11 +2307,11 @@ function AppContent() {
                           </select>
                         </div>
                         <div>
-                          <label style={{ fontSize: '0.75rem', color: '#888' }}>Position</label>
+                          <label style={{ fontSize: '9px', color: 'var(--text-muted)' }}>Position</label>
                           <select
                             value={builderProps.imagePosition || 'center'}
                             onChange={e => setBuilderProps({ ...builderProps, imagePosition: e.target.value })}
-                            style={{ width: '100%', padding: '4px', background: '#2a2a2a', color: '#fff', border: '1px solid #444', borderRadius: '4px', fontSize: '0.8rem' }}
+                            style={{ width: '100%', padding: '3px', background: 'var(--bg-app)', color: 'var(--text-primary)', border: '1px solid rgba(255,255,255,0.08)', fontSize: '10px' }}
                           >
                             <option value="center">Center</option>
                             <option value="top">Top</option>
@@ -2126,14 +2326,14 @@ function AppContent() {
                         </div>
                       </div>
 
-                      <div style={{ marginTop: '10px' }}>
-                        <label style={{ fontSize: '0.75rem', color: '#888' }}>Color Overlay</label>
+                      <div style={{ marginTop: '6px' }}>
+                        <label style={{ fontSize: '9px', color: 'var(--text-muted)' }}>Color Overlay</label>
                         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                           <input
                             type="color"
                             value={builderProps.imageOverlayColor || '#000000'}
                             onChange={e => setBuilderProps({ ...builderProps, imageOverlayColor: e.target.value })}
-                            style={{ width: '40px', height: '30px', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
+                            style={{ width: '28px', height: '20px', border: 'none', cursor: 'pointer' }}
                           />
                           <input
                             type="range"
@@ -2143,16 +2343,16 @@ function AppContent() {
                             onChange={e => setBuilderProps({ ...builderProps, imageOverlayOpacity: parseInt(e.target.value) })}
                             style={{ flex: 1 }}
                           />
-                          <span style={{ fontSize: '0.8rem', color: '#aaa', width: '35px' }}>{builderProps.imageOverlayOpacity ?? 0}%</span>
+                          <span style={{ fontSize: '10px', color: 'var(--text-muted)', width: '30px' }}>{builderProps.imageOverlayOpacity ?? 0}%</span>
                         </div>
                       </div>
 
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '10px', fontSize: '0.85rem', color: '#ccc' }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px', fontSize: '10px', color: 'var(--text-secondary)' }}>
                         <input
                           type="checkbox"
                           checked={builderProps.imageGrayscale || false}
                           onChange={e => setBuilderProps({ ...builderProps, imageGrayscale: e.target.checked })}
-                          style={{ width: '16px', height: '16px' }}
+                          style={{ width: '12px', height: '12px' }}
                         />
                         Black & White
                       </label>
@@ -2162,7 +2362,7 @@ function AppContent() {
 
                 {/* --- STYLE PRESETS --- */}
                 <div className="section-title">Style Presets</div>
-                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
                   {[
                     { name: 'Red Alert', bg: '#d32f2f', color: '#fff', shape: 'rounded' },
                     { name: 'Green Go', bg: '#388e3c', color: '#fff', shape: 'rounded' },
@@ -2185,11 +2385,10 @@ function AppContent() {
                         background: preset.bg,
                         color: preset.color,
                         border: 'none',
-                        padding: '6px 10px',
-                        borderRadius: preset.shape === 'circle' ? '20px' : (preset.shape === 'rectangle' ? '2px' : '6px'),
+                        padding: '3px 8px',
                         cursor: 'pointer',
-                        fontSize: '0.75rem',
-                        fontWeight: 'bold'
+                        fontSize: '9px',
+                        fontWeight: 700
                       }}
                     >
                       {preset.name}
@@ -2911,11 +3110,11 @@ function AppContent() {
 
       <style>{`
         .tool-btn { 
-            background: #333; color: #ccc; border: 1px solid #444; 
-            padding: 4px 8px; border-radius: 4px; cursor: pointer; display: flex; align-items: center; gap: 4px; font-size: 0.8rem;
+            background: var(--bg-surface); color: var(--text-secondary); border: 1px solid rgba(255,255,255,0.08); 
+            padding: 2px 6px; cursor: pointer; display: flex; align-items: center; gap: 3px; font-size: 10px; font-weight: 600;
         }
-        .tool-btn:hover { background: #444; color: #fff; }
-        .tool-btn.red:hover { background: #800; color: #fff; }
+        .tool-btn:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+        .tool-btn.red:hover { background: rgba(239,68,68,0.2); color: var(--accent-danger); }
         .selected-widget { outline: 1px dashed var(--accent-warning); }
         .modal-overlay {
             position: fixed; top: 0; left: 0; right: 0; bottom: 0;
@@ -2923,35 +3122,35 @@ function AppContent() {
             display: flex; align-items: center; justify-content: center;
         }
         .modal-content {
-            background: #1e1e1e; padding: 24px; border-radius: 12px; width: 550px; max-width: 90vw; border: 1px solid #444;
-            box-shadow: 0 10px 40px rgba(0,0,0,0.5); display: flex; flex-direction: column; max-height: 90vh;
+            background: var(--bg-panel); padding: 12px 16px; width: 420px; max-width: 90vw; border: 1px solid rgba(255,255,255,0.08);
+            box-shadow: 0 4px 24px rgba(0,0,0,0.6); display: flex; flex-direction: column; max-height: 90vh;
         }
-        .modal-title { margin: 0 0 20px 0; font-size: 1.4rem; color: #fff; font-weight: 600; padding-bottom: 10px; border-bottom: 1px solid #333; }
-        .section-title { font-size: 0.8rem; text-transform: uppercase; color: #888; margin: 20px 0 10px 0; letter-spacing: 1px; font-weight: 700; }
-        .field-group { margin-bottom: 15px; }
-        .field-group label { display: block; color: #ccc; font-size: 0.9rem; margin-bottom: 6px; }
+        .modal-title { margin: 0 0 8px 0; font-size: 11px; color: var(--text-primary); font-weight: 700; padding-bottom: 6px; border-bottom: 1px solid rgba(255,255,255,0.06); text-transform: uppercase; letter-spacing: 1px; }
+        .section-title { font-size: 9px; text-transform: uppercase; color: var(--text-muted); margin: 10px 0 6px 0; letter-spacing: 1px; font-weight: 700; }
+        .field-group { margin-bottom: 8px; }
+        .field-group label { display: block; color: var(--text-secondary); font-size: 10px; margin-bottom: 3px; font-weight: 600; }
         
         .input-lg { 
-            width: 100%; padding: 12px; font-size: 1rem; border-radius: 6px; 
-            background: #2a2a2a; border: 1px solid #444; color: #fff; transition: all 0.2s;
+            width: 100%; padding: 5px 8px; font-size: 11px; 
+            background: var(--bg-app); border: 1px solid rgba(255,255,255,0.08); color: var(--text-primary); transition: all 0.15s;
         }
-        .input-lg:focus { border-color: #4caf50; outline: none; background: #333; }
+        .input-lg:focus { border-color: var(--accent-primary); outline: none; background: var(--bg-surface); }
 
         .toggle-row { 
             display: flex; align-items: center; justify-content: space-between; 
-            background: #2a2a2a; padding: 12px; border-radius: 8px; margin-bottom: 8px; 
-            cursor: pointer; border: 1px solid #333; transition: background 0.2s;
+            background: var(--bg-surface); padding: 5px 8px; margin-bottom: 3px; 
+            cursor: pointer; border: 1px solid rgba(255,255,255,0.04); transition: background 0.15s; font-size: 10px;
         }
-        .toggle-row:hover { background: #333; border-color: #555; }
-        .toggle-row span { font-weight: 500; color: #eee; }
+        .toggle-row:hover { background: var(--bg-surface-hover); }
+        .toggle-row span { font-weight: 500; color: var(--text-primary); font-size: 10px; }
 
-        .modal-actions { display: flex; justify-content: flex-end; gap: 15px; margin-top: 20px; padding-top: 20px; border-top: 1px solid #333; }
-        .btn-lg { padding: 12px 24px; font-size: 1rem; border-radius: 6px; cursor: pointer; font-weight: 600; border: none; transition: transform 0.1s; }
+        .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.06); }
+        .btn-lg { padding: 5px 14px; font-size: 10px; cursor: pointer; font-weight: 700; border: none; transition: background 0.15s; text-transform: uppercase; letter-spacing: 0.5px; }
         .btn-lg:active { transform: scale(0.98); }
-        .btn-primary { background: #2e7d32; color: white; box-shadow: 0 2px 2px rgba(0,0,0,0.2); }
-        .btn-primary:hover { background: #388e3c; }
-        .btn-secondary { background: #424242; color: #ddd; }
-        .btn-secondary:hover { background: #505050; color: #fff; }
+        .btn-primary { background: var(--accent-primary); color: white; }
+        .btn-primary:hover { background: var(--accent-primary-hover); }
+        .btn-secondary { background: var(--bg-surface); color: var(--text-secondary); border: 1px solid rgba(255,255,255,0.08); }
+        .btn-secondary:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
       `}</style>
     </div >
   )
