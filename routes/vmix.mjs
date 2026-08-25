@@ -16,6 +16,8 @@ if (!fs.existsSync(TEMP_DIR)) {
 let vmixStateCache = null;
 const snapshotCache = new Map();
 
+let lastVmixErrorLog = 0;
+
 // Helper to fetch vMix state
 async function fetchVmixState() {
     try {
@@ -38,11 +40,7 @@ async function fetchVmixState() {
             vmixStateCache = { ...result.vmix, inputs: inputs, inputMap };
         }
     } catch (e) {
-        if (e.code === 'ECONNREFUSED') {
-            console.error('[vMix Poll] Connection refused - Is vMix running on port 8088?');
-        } else {
-            console.error(`[vMix Poll] Error: ${e.message}`);
-        }
+        // vMix offline - silent
     }
 }
 

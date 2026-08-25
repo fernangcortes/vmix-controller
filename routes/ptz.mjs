@@ -1,5 +1,5 @@
 import express from 'express';
-import { sendVisca } from '../backend/visca_controller.mjs';
+import { sendVisca, getCameraPosition, executeRoiFraming } from '../backend/visca_controller.mjs';
 
 const router = express.Router();
 
@@ -8,6 +8,52 @@ router.get('/config', (req, res) => {
         cameraIp: process.env.CAMERA_IP || '192.168.5.163',
         cameraPort: process.env.CAMERA_PORT || 52381
     });
+});
+
+router.get('/position', async (req, res) => {
+    try {
+        const ip = req.query.ip;
+        const pos = await getCameraPosition(ip);
+        res.json({ status: 'ok', ...pos });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+router.post('/roi-frame', async (req, res) => {
+    try {
+        const { deltaPan, deltaTilt, targetZoom, speed, panSpeed, tiltSpeed, zoomDelayMs, ip } = req.body;
+        const result = await executeRoiFraming({
+            deltaPan: deltaPan || 0,
+            deltaTilt: deltaTilt || 0,
+            targetZoom,
+            speed: speed || 12,
+            panSpeed,
+            tiltSpeed,
+            zoomDelayMs,
+            ip
+        });
+        res.json({ status: 'ok', result });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+router.post('/absolute', (req, res) => {
+    const { pan, tilt, zoom, speed, panSpeed, tiltSpeed, ip } = req.body;
+    if (pan !== undefined && tilt !== undefined) {
+        sendVisca('move-absolute', { pan, tilt, speed, panSpeed, tiltSpeed, ip });
+    }
+    if (zoom !== undefined) {
+        sendVisca('zoom-direct', { zoom, ip });
+    }
+    res.json({ status: 'sent', pan, tilt, zoom });
+});
+
+router.post('/relative', (req, res) => {
+    const { deltaPan, deltaTilt, speed, panSpeed, tiltSpeed, ip } = req.body;
+    sendVisca('move-relative', { deltaPan, deltaTilt, speed, panSpeed, tiltSpeed, ip });
+    res.json({ status: 'sent', deltaPan, deltaTilt });
 });
 
 router.post('/move', (req, res) => {
@@ -89,6 +135,12 @@ router.post('/zoom', (req, res) => {
     res.json({ status: 'sent' });
 });
 
+router.post('/zoom-direct', (req, res) => {
+    const { zoom, ip } = req.body;
+    sendVisca('zoom-direct', { zoom: zoom !== undefined ? zoom : 0, ip });
+    res.json({ status: 'sent', zoom });
+});
+
 router.post('/preset', (req, res) => {
     const { id, speed, ip } = req.body;
     sendVisca('preset', { id, speed, ip });
@@ -102,4 +154,5 @@ router.post('/store-preset', (req, res) => {
 });
 
 export default router;
+
 

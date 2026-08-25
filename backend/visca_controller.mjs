@@ -7,6 +7,12 @@ const CAMERA_PORT = process.env.CAMERA_PORT ? parseInt(process.env.CAMERA_PORT, 
 let client = null;
 let sequenceNumber = 1; // Start at 1
 
+// Cache of last known positions
+const cameraStateCache = new Map(); // ip -> { pan, tilt, zoom, lastUpdate }
+
+// Pending inquiry promises: Map of `${ip}_${inquiryType}` -> { resolve, reject, timer }
+const pendingInquiries = new Map();
+
 // --- Socket Management ---
 
 function initSocket() {
@@ -24,18 +30,85 @@ function initSocket() {
 
     client.on('message', (msg, rinfo) => {
         const hex = msg.toString('hex');
-        console.log(`[VISCA] < Rx ${rinfo.address}:${rinfo.port}: ${hex}`);
+        const rIp = rinfo.address;
+        // console.log(`[VISCA] < Rx ${rIp}:${rinfo.port}: ${hex}`);
 
-        // Analyze Packet
-        if (hex.startsWith('01110202')) {
-            console.log(`[VISCA] FIRMWARE: ${hex}`);
+        // VISCA over IP packet structure:
+        // Byte 0-1: Type (0100=cmd, 0110=inquiry, 0111=reply)
+        // Byte 2-3: Payload length
+        // Byte 4-7: Sequence number
+        // Byte 8+: VISCA payload
+
+        let viscaPayload = msg;
+        if (msg.length >= 8 && (msg[0] === 0x01 || msg[0] === 0x02)) {
+            viscaPayload = msg.subarray(8);
         }
 
-        // 90 50 ... = Completion (Good!)
+        const payloadHex = viscaPayload.toString('hex');
+
+        // Check for Pan/Tilt Position Inquiry response: 90 50 0w 0w 0w 0w 0z 0z 0z 0z FF (11 bytes)
+        if (viscaPayload.length >= 11 && viscaPayload[0] === 0x90 && viscaPayload[1] === 0x50 && viscaPayload[viscaPayload.length - 1] === 0xFF) {
+            if (viscaPayload.length === 11) {
+                // Pan/Tilt Position response
+                const p0 = viscaPayload[2] & 0x0F;
+                const p1 = viscaPayload[3] & 0x0F;
+                const p2 = viscaPayload[4] & 0x0F;
+                const p3 = viscaPayload[5] & 0x0F;
+                let pan = (p0 << 12) | (p1 << 8) | (p2 << 4) | p3;
+                if (pan > 0x7FFF) pan -= 0x10000;
+
+                const t0 = viscaPayload[6] & 0x0F;
+                const t1 = viscaPayload[7] & 0x0F;
+                const t2 = viscaPayload[8] & 0x0F;
+                const t3 = viscaPayload[9] & 0x0F;
+                let tilt = (t0 << 12) | (t1 << 8) | (t2 << 4) | t3;
+                if (tilt > 0x7FFF) tilt -= 0x10000;
+
+                const cur = cameraStateCache.get(rIp) || { pan: 0, tilt: 0, zoom: 0 };
+                cur.pan = pan;
+                cur.tilt = tilt;
+                cur.lastUpdate = Date.now();
+                cameraStateCache.set(rIp, cur);
+
+                const key = `${rIp}_pantilt`;
+                if (pendingInquiries.has(key)) {
+                    const { resolve, timer } = pendingInquiries.get(key);
+                    clearTimeout(timer);
+                    pendingInquiries.delete(key);
+                    resolve({ pan, tilt });
+                }
+            } else if (viscaPayload.length === 7) {
+                // Zoom Position response: 90 50 0p 0q 0r 0s FF (7 bytes)
+                const z0 = viscaPayload[2] & 0x0F;
+                const z1 = viscaPayload[3] & 0x0F;
+                const z2 = viscaPayload[4] & 0x0F;
+                const z3 = viscaPayload[5] & 0x0F;
+                const zoom = (z0 << 12) | (z1 << 8) | (z2 << 4) | z3;
+
+                const cur = cameraStateCache.get(rIp) || { pan: 0, tilt: 0, zoom: 0 };
+                cur.zoom = zoom;
+                cur.lastUpdate = Date.now();
+                cameraStateCache.set(rIp, cur);
+
+                const key = `${rIp}_zoom`;
+                if (pendingInquiries.has(key)) {
+                    const { resolve, timer } = pendingInquiries.get(key);
+                    clearTimeout(timer);
+                    pendingInquiries.delete(key);
+                    resolve({ zoom });
+                }
+            }
+        }
+
+        // Analyze Firmware inquiry
+        if (payloadHex.startsWith('90500202')) {
+            console.log(`[VISCA] FIRMWARE: ${payloadHex}`);
+        }
+
         // 90 60 02 ... = Syntax Error
         // 90 60 03 ... = Command Buffer Full
-        if (hex.includes('906002')) console.error('[VISCA] ERROR: Syntax Error (Camera rejected command)');
-        if (hex.includes('906003')) console.error('[VISCA] ERROR: Buffer Full');
+        if (payloadHex.includes('906002')) console.error('[VISCA] ERROR: Syntax Error (Camera rejected command)');
+        if (payloadHex.includes('906003')) console.error('[VISCA] ERROR: Buffer Full');
     });
 
     client.on('listening', () => {
@@ -66,16 +139,27 @@ initSocket();
 
 // --- Protocol Helper ---
 
-function wrapSonyVisca(payloadBuffer) {
+function wrapSonyVisca(payloadBuffer, type = 0x0100) {
     const header = Buffer.alloc(8);
-    // Type 01 00 = VISCA Command
-    header.writeUInt16BE(0x0100, 0);
+    // Type 01 00 = VISCA Command, 01 10 = VISCA Inquiry
+    header.writeUInt16BE(type, 0);
     header.writeUInt16BE(payloadBuffer.length, 2);
     header.writeUInt32BE(sequenceNumber, 4);
 
     sequenceNumber = (sequenceNumber + 1) % 0xFFFFFFFF;
 
     return Buffer.concat([header, payloadBuffer]);
+}
+
+// Format 16-bit integer into 4 VISCA nibbles (0p 0q 0r 0s)
+function toViscaNibbles(val) {
+    const u = (val < 0 ? (0x10000 + val) : val) & 0xFFFF;
+    return [
+        (u >> 12) & 0x0F,
+        (u >> 8) & 0x0F,
+        (u >> 4) & 0x0F,
+        u & 0x0F
+    ];
 }
 
 // --- VISCA Commands ---
@@ -87,8 +171,38 @@ const VISCA = {
 
     PanTiltStop: () => Buffer.from([0x81, 0x01, 0x06, 0x01, 0x00, 0x00, 0x03, 0x03, 0xFF]),
 
+    // Absolute Pan/Tilt (81 01 06 02 VV WW 0Y 0Y 0Y 0Y 0Z 0Z 0Z 0Z FF)
+    PanTiltAbsolute: (panSpeed, tiltSpeed, pan, tilt) => {
+        const panN = toViscaNibbles(pan);
+        const tiltN = toViscaNibbles(tilt);
+        return Buffer.from([
+            0x81, 0x01, 0x06, 0x02,
+            panSpeed, tiltSpeed,
+            panN[0], panN[1], panN[2], panN[3],
+            tiltN[0], tiltN[1], tiltN[2], tiltN[3],
+            0xFF
+        ]);
+    },
+
+    // Relative Pan/Tilt (81 01 06 03 VV WW 0Y 0Y 0Y 0Y 0Z 0Z 0Z 0Z FF)
+    PanTiltRelative: (panSpeed, tiltSpeed, deltaPan, deltaTilt) => {
+        const panN = toViscaNibbles(deltaPan);
+        const tiltN = toViscaNibbles(deltaTilt);
+        return Buffer.from([
+            0x81, 0x01, 0x06, 0x03,
+            panSpeed, tiltSpeed,
+            panN[0], panN[1], panN[2], panN[3],
+            tiltN[0], tiltN[1], tiltN[2], tiltN[3],
+            0xFF
+        ]);
+    },
+
     // Zoom
     Zoom: (code) => Buffer.from([0x81, 0x01, 0x04, 0x07, code, 0xFF]),
+    ZoomDirect: (zoom) => {
+        const zN = toViscaNibbles(Math.max(0, Math.min(0x4000, Math.round(zoom))));
+        return Buffer.from([0x81, 0x01, 0x04, 0x47, zN[0], zN[1], zN[2], zN[3], 0xFF]);
+    },
 
     // Memory
     Recall: (p) => Buffer.from([0x81, 0x01, 0x04, 0x3F, 0x02, p, 0xFF]),
@@ -112,13 +226,95 @@ const VISCA = {
 
     // Inquiry
     InquiryVersion: () => Buffer.from([0x81, 0x09, 0x00, 0x02, 0xFF]),
+    InquiryPanTiltPos: () => Buffer.from([0x81, 0x09, 0x06, 0x12, 0xFF]),
+    InquiryZoomPos: () => Buffer.from([0x81, 0x09, 0x04, 0x47, 0xFF]),
 };
+
+// --- Inquiries with Async / Promise Resolution ---
+
+export function queryPanTiltPosition(targetIp, timeoutMs = 800) {
+    return new Promise((resolve) => {
+        if (!client) initSocket();
+        const cameraIp = getCameraIp(targetIp);
+        const key = `${cameraIp}_pantilt`;
+
+        if (pendingInquiries.has(key)) {
+            clearTimeout(pendingInquiries.get(key).timer);
+        }
+
+        const timer = setTimeout(() => {
+            pendingInquiries.delete(key);
+            // Return cached or fallback position
+            const cached = cameraStateCache.get(cameraIp) || { pan: 0, tilt: 0 };
+            resolve(cached);
+        }, timeoutMs);
+
+        pendingInquiries.set(key, { resolve, timer });
+
+        const payload = VISCA.InquiryPanTiltPos();
+        const packet = wrapSonyVisca(payload, 0x0110);
+        client.send(packet, CAMERA_PORT, cameraIp, (err) => {
+            if (err) {
+                clearTimeout(timer);
+                pendingInquiries.delete(key);
+                resolve(cameraStateCache.get(cameraIp) || { pan: 0, tilt: 0 });
+            }
+        });
+    });
+}
+
+export function queryZoomPosition(targetIp, timeoutMs = 800) {
+    return new Promise((resolve) => {
+        if (!client) initSocket();
+        const cameraIp = getCameraIp(targetIp);
+        const key = `${cameraIp}_zoom`;
+
+        if (pendingInquiries.has(key)) {
+            clearTimeout(pendingInquiries.get(key).timer);
+        }
+
+        const timer = setTimeout(() => {
+            pendingInquiries.delete(key);
+            const cached = cameraStateCache.get(cameraIp) || { zoom: 0 };
+            resolve(cached);
+        }, timeoutMs);
+
+        pendingInquiries.set(key, { resolve, timer });
+
+        const payload = VISCA.InquiryZoomPos();
+        const packet = wrapSonyVisca(payload, 0x0110);
+        client.send(packet, CAMERA_PORT, cameraIp, (err) => {
+            if (err) {
+                clearTimeout(timer);
+                pendingInquiries.delete(key);
+                resolve(cameraStateCache.get(cameraIp) || { zoom: 0 });
+            }
+        });
+    });
+}
+
+export async function getCameraPosition(targetIp) {
+    const cameraIp = getCameraIp(targetIp);
+    const [pt, z] = await Promise.all([
+        queryPanTiltPosition(cameraIp),
+        queryZoomPosition(cameraIp)
+    ]);
+    return {
+        pan: pt.pan !== undefined ? pt.pan : 0,
+        tilt: pt.tilt !== undefined ? pt.tilt : 0,
+        zoom: z.zoom !== undefined ? z.zoom : 0,
+        ip: cameraIp
+    };
+}
+
+// --- Main sendVisca Function ---
 
 export function sendVisca(commandType, params = {}) {
     if (!client) initSocket();
 
     let payload = null;
-    let { speed, direction, panSpeed, tiltSpeed, panDir, tiltDir, id, action, mode, ip } = params;
+    let isQuery = false;
+    let { speed, direction, panSpeed, tiltSpeed, panDir, tiltDir, pan, tilt, deltaPan, deltaTilt, zoom, id, ip } = params;
     const cameraIp = getCameraIp(ip);
 
     // Defaults & speed mapping (VISCA Pan: 1..24, Tilt: 1..20, Zoom: 0..7)
@@ -155,14 +351,25 @@ export function sendVisca(commandType, params = {}) {
             }
             break;
 
+        case 'move-absolute':
+            payload = VISCA.PanTiltAbsolute(pSpeed, tSpeed, pan || 0, tilt || 0);
+            break;
+
+        case 'move-relative':
+            payload = VISCA.PanTiltRelative(pSpeed, tSpeed, deltaPan || 0, deltaTilt || 0);
+            break;
+
         case 'zoom':
             if (direction === 'stop') payload = VISCA.Zoom(0x00);
             else if (direction === 'in') payload = VISCA.Zoom(0x20 | zSpeed);
             else if (direction === 'out') payload = VISCA.Zoom(0x30 | zSpeed);
             break;
 
+        case 'zoom-direct':
+            payload = VISCA.ZoomDirect(zoom !== undefined ? zoom : 0);
+            break;
+
         case 'preset':
-            // Try to prime the camera's speed before recall
             if (speed) {
                 const ps = Math.max(1, Math.min(0x18, speed));
                 const primePacket = wrapSonyVisca(Buffer.from([0x81, 0x01, 0x06, 0x01, ps, ps, 0x03, 0x03, 0xFF]));
@@ -202,15 +409,17 @@ export function sendVisca(commandType, params = {}) {
         case 'wbOnePush': payload = VISCA.WBMode(0x03); break;
         case 'wbTrigger': payload = VISCA.WBTrigger(); break;
 
-        // System
+        // System & Inquiries
         case 'resetError': resetSequenceNumber(ip); return;
-        case 'inquiryVersion': payload = VISCA.InquiryVersion(); break;
+        case 'inquiryVersion': payload = VISCA.InquiryVersion(); isQuery = true; break;
+        case 'inquiryPanTilt': payload = VISCA.InquiryPanTiltPos(); isQuery = true; break;
+        case 'inquiryZoom': payload = VISCA.InquiryZoomPos(); isQuery = true; break;
 
         default: console.log("Unknown command:", commandType); return;
     }
 
     if (payload) {
-        const packets = wrapSonyVisca(payload);
+        const packets = wrapSonyVisca(payload, isQuery ? 0x0110 : 0x0100);
         console.log(`[VISCA] > Tx to ${cameraIp}:${CAMERA_PORT} : ${packets.toString('hex')}`);
 
         if (client) {
@@ -220,3 +429,51 @@ export function sendVisca(commandType, params = {}) {
         }
     }
 }
+
+// --- ROI / Region-of-Interest Framing Orchestrator ---
+
+export async function executeRoiFraming({
+    deltaPan = 0,
+    deltaTilt = 0,
+    targetZoom = null,
+    speed = 12,
+    panSpeed = null,
+    tiltSpeed = null,
+    zoomDelayMs = 0,
+    ip = null
+}) {
+    const cameraIp = getCameraIp(ip);
+    const pSpeed = Math.max(1, Math.min(24, panSpeed || speed || 12));
+    const tSpeed = Math.max(1, Math.min(20, tiltSpeed || Math.round(pSpeed * (20 / 24))));
+    const delayZ = Math.max(40, zoomDelayMs || 40);
+
+    console.log(`[ROI] Executing Framing on ${cameraIp}: deltaPan=${deltaPan} (speed ${pSpeed}), deltaTilt=${deltaTilt} (speed ${tSpeed}), targetZoom=${targetZoom}`);
+
+    // 1. Send Pan & Tilt immediately with synchronized speeds
+    sendVisca('move-relative', {
+        deltaPan: Math.round(deltaPan),
+        deltaTilt: Math.round(deltaTilt),
+        panSpeed: pSpeed,
+        tiltSpeed: tSpeed,
+        ip: cameraIp
+    });
+
+    // 2. Trigger Zoom with calculated delay to guarantee Pan/Tilt arrives before or with Zoom
+    if (targetZoom !== null && targetZoom !== undefined) {
+        setTimeout(() => {
+            sendVisca('zoom-direct', { zoom: Math.round(targetZoom), ip: cameraIp });
+        }, delayZ);
+    }
+
+    return {
+        status: 'ok',
+        deltaPan,
+        deltaTilt,
+        targetZoom,
+        panSpeed: pSpeed,
+        tiltSpeed: tSpeed,
+        zoomDelayMs: delayZ
+    };
+}
+
+

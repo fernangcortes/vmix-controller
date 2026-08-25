@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Save, Menu, Activity, Crosshair, Sun, Eye, EyeOff, Settings, Aperture, Video, Clock, Layers, Sliders, RefreshCw, Disc } from 'lucide-react';
+import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Save, Menu, Activity, Crosshair, Sun, Eye, EyeOff, Settings, Aperture, Video, Clock, Layers, Sliders, RefreshCw, Disc, Target, Crop, Check, X, Maximize2 } from 'lucide-react';
+import { calculateRoiFraming, calculateTapToCenter, getStrict16x9Box, getVideoViewportBounds, viscaZoomToMagnification, SelectionBox, ViewportBounds, RoiFramingResult, LensConfig, DEFAULT_LENS_CONFIG } from '../utils/ptzMath';
 
 declare const Wfs: any; // Loaded globally from /wfs.js
 
@@ -30,6 +31,69 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
     const [connected, setConnected] = useState(true);
     const [activeBtn, setActiveBtn] = useState<string | null>(null);
 
+    // ROI Framing States
+    const [roiActive, setRoiActive] = useState<boolean>(() => {
+        const saved = localStorage.getItem(`ptz_roi_active_${id}`);
+        return saved !== null ? saved === 'true' : false;
+    });
+    const [roiMode, setRoiMode] = useState<'confirm' | 'direct'>(() => {
+        const saved = localStorage.getItem(`ptz_roi_mode_${id}`);
+        return (saved as any) || 'confirm';
+    });
+    const [lensHfov, setLensHfov] = useState<number>(() => {
+        const saved = localStorage.getItem(`ptz_lens_hfov_${id}`);
+        return saved !== null ? parseFloat(saved) : 60.0;
+    });
+    const [lensMaxZoom, setLensMaxZoom] = useState<number>(() => {
+        const saved = localStorage.getItem(`ptz_lens_max_zoom_${id}`);
+        return saved !== null ? parseFloat(saved) : 20.0;
+    });
+    const [ticksPerDeg, setTicksPerDeg] = useState<number>(() => {
+        const saved = localStorage.getItem(`ptz_ticks_per_deg_${id}`);
+        return saved !== null ? parseFloat(saved) : 14.4;
+    });
+    const [panTrim, setPanTrim] = useState<number>(() => {
+        const saved = localStorage.getItem(`ptz_pan_trim_${id}`);
+        return saved !== null ? parseFloat(saved) : 0.0;
+    });
+    const [tiltTrim, setTiltTrim] = useState<number>(() => {
+        const saved = localStorage.getItem(`ptz_tilt_trim_${id}`);
+        return saved !== null ? parseFloat(saved) : 0.0;
+    });
+    const [zoomTrim, setZoomTrim] = useState<number>(() => {
+        const saved = localStorage.getItem(`ptz_zoom_trim_${id}`);
+        return saved !== null ? parseFloat(saved) : 0.0;
+    });
+
+    const [isDrawingRoi, setIsDrawingRoi] = useState(false);
+    const [roiStart, setRoiStart] = useState<{ x: number; y: number } | null>(null);
+    const [roiBox, setRoiBox] = useState<SelectionBox | null>(null);
+    const [framingCalc, setFramingCalc] = useState<RoiFramingResult | null>(null);
+    const [isFramingExecuting, setIsFramingExecuting] = useState(false);
+    const [framingFlash, setFramingFlash] = useState(false);
+    const [liveZoomVisca, setLiveZoomVisca] = useState<number>(0);
+    const [isCtrlKeyHeld, setIsCtrlKeyHeld] = useState(false);
+    const previewContainerRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Control' || e.ctrlKey || e.metaKey) {
+                setIsCtrlKeyHeld(true);
+            }
+        };
+        const handleKeyUp = (e: KeyboardEvent) => {
+            if (e.key === 'Control' || (!e.ctrlKey && !e.metaKey)) {
+                setIsCtrlKeyHeld(false);
+            }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        window.addEventListener('keyup', handleKeyUp);
+        return () => {
+            window.removeEventListener('keydown', handleKeyDown);
+            window.removeEventListener('keyup', handleKeyUp);
+        };
+    }, []);
+
     // Opacity & Preview Adjustments (Default button opacity 50%, full opaque icons, can reach 0%)
     const [btnOpacity, setBtnOpacity] = useState<number>(() => {
         const saved = localStorage.getItem(`ptz_btn_opacity_${id}`);
@@ -51,6 +115,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
         const saved = localStorage.getItem(`ptz_preview_contrast_${id}`);
         return saved !== null ? parseInt(saved, 10) : 100;
     });
+
 
     const backendUrl = getBackendUrl();
     const videoRef = useRef<HTMLVideoElement>(null);
@@ -122,6 +187,38 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
         localStorage.setItem(`ptz_preview_contrast_${id}`, String(previewContrast));
     }, [previewContrast, id]);
 
+    useEffect(() => {
+        localStorage.setItem(`ptz_roi_active_${id}`, String(roiActive));
+    }, [roiActive, id]);
+
+    useEffect(() => {
+        localStorage.setItem(`ptz_roi_mode_${id}`, roiMode);
+    }, [roiMode, id]);
+
+    useEffect(() => {
+        localStorage.setItem(`ptz_lens_hfov_${id}`, String(lensHfov));
+    }, [lensHfov, id]);
+
+    useEffect(() => {
+        localStorage.setItem(`ptz_lens_max_zoom_${id}`, String(lensMaxZoom));
+    }, [lensMaxZoom, id]);
+
+    useEffect(() => {
+        localStorage.setItem(`ptz_ticks_per_deg_${id}`, String(ticksPerDeg));
+    }, [ticksPerDeg, id]);
+
+    useEffect(() => {
+        localStorage.setItem(`ptz_pan_trim_${id}`, String(panTrim));
+    }, [panTrim, id]);
+
+    useEffect(() => {
+        localStorage.setItem(`ptz_tilt_trim_${id}`, String(tiltTrim));
+    }, [tiltTrim, id]);
+
+    useEffect(() => {
+        localStorage.setItem(`ptz_zoom_trim_${id}`, String(zoomTrim));
+    }, [zoomTrim, id]);
+
     // Preview: WebSocket H.264 (default) or vMix snapshot (if key set)
     useEffect(() => {
         if (vmixInputKey) {
@@ -162,6 +259,205 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
             setConnected(true);
         } catch { setConnected(false); }
     }, [backendUrl, cameraIp]);
+
+    // ========== ROI / BOX SELECTION & FRAMING LOGIC ==========
+    const refreshCameraPosition = useCallback(async () => {
+        try {
+            const res = await fetch(`${backendUrl}/api/ptz/position?ip=${cameraIp}`);
+            const data = await res.json();
+            if (data && data.position && data.position.zoom !== undefined) {
+                setLiveZoomVisca(data.position.zoom);
+            }
+        } catch { }
+    }, [backendUrl, cameraIp]);
+
+    const executeFramingMove = useCallback(async (calc: RoiFramingResult) => {
+        setIsFramingExecuting(true);
+        setFramingFlash(true);
+        setTimeout(() => setFramingFlash(false), 700);
+
+        try {
+            const payload: any = {
+                deltaPan: calc.deltaPanTicks,
+                deltaTilt: calc.deltaTiltTicks,
+                panSpeed: calc.panSpeed || presetSpeed || speed || 12,
+                tiltSpeed: calc.tiltSpeed || Math.round((presetSpeed || speed || 12) * (20 / 24)),
+                zoomDelayMs: calc.zoomDelayMs || 0,
+                speed: presetSpeed || speed || 12,
+                ip: cameraIp
+            };
+            // Send target zoom if scaleFactor > 1.05
+            if (calc.scaleFactor > 1.05 && calc.targetZoomVisca >= 0) {
+                payload.targetZoom = calc.targetZoomVisca;
+            }
+
+            console.log('[ROI Frontend] Dispatched framing payload:', payload, 'from calc:', calc);
+
+            const resp = await fetch(`${backendUrl}/api/ptz/roi-frame`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const resultData = await resp.json();
+            console.log('[ROI Backend Response]:', resultData);
+            setConnected(true);
+        } catch (err) {
+            console.error("ROI Framing Error:", err);
+            setConnected(false);
+        } finally {
+            setTimeout(() => {
+                setIsFramingExecuting(false);
+                if (roiMode === 'direct') {
+                    setRoiBox(null);
+                    setFramingCalc(null);
+                }
+            }, 400);
+        }
+    }, [backendUrl, cameraIp, presetSpeed, speed, roiMode]);
+
+    const handleRoiPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+        if (!previewContainerRef.current) return;
+        const target = e.target as HTMLElement;
+        if (target.closest('button') || target.closest('input') || target.closest('.no-roi-drag')) {
+            return;
+        }
+
+        e.preventDefault();
+        try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { }
+
+        refreshCameraPosition();
+
+        const rect = previewContainerRef.current.getBoundingClientRect();
+        const startX = e.clientX - rect.left;
+        const startY = e.clientY - rect.top;
+
+        setIsDrawingRoi(true);
+        setRoiStart({ x: startX, y: startY });
+        setRoiBox(null);
+        setFramingCalc(null);
+    }, [refreshCameraPosition]);
+
+    const handleRoiPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+        if (!isDrawingRoi || !roiStart || !previewContainerRef.current) return;
+        e.preventDefault();
+
+        const rect = previewContainerRef.current.getBoundingClientRect();
+        const curX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+        const curY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+
+        // Get exact active video viewport accounting for letterbox/pillarbox
+        const viewport = getVideoViewportBounds(rect.width, rect.height, videoFit);
+
+        // Lock selection strictly to 16:9 aspect ratio within active video area
+        const box = getStrict16x9Box(roiStart, { x: curX, y: curY }, viewport);
+
+        setRoiBox(box);
+
+        const calc = calculateRoiFraming(
+            box,
+            viewport,
+            liveZoomVisca,
+            {
+                hfovWide: lensHfov,
+                maxZoomMultiplier: lensMaxZoom,
+                ticksPerDegreePan: ticksPerDeg,
+                ticksPerDegreeTilt: ticksPerDeg,
+                panTrimPercent: panTrim,
+                tiltTrimPercent: tiltTrim,
+                zoomTrimPercent: zoomTrim
+            },
+            presetSpeed || speed || 12
+        );
+        setFramingCalc(calc);
+    }, [isDrawingRoi, roiStart, videoFit, liveZoomVisca, lensHfov, lensMaxZoom, ticksPerDeg, panTrim, tiltTrim, zoomTrim, presetSpeed, speed]);
+
+    const handleRoiPointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+        if (!isDrawingRoi || !roiStart || !previewContainerRef.current) return;
+        try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId); } catch { }
+        setIsDrawingRoi(false);
+
+        const rect = previewContainerRef.current.getBoundingClientRect();
+        const curX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+        const curY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+        const viewport = getVideoViewportBounds(rect.width, rect.height, videoFit);
+
+        const box = getStrict16x9Box(roiStart, { x: curX, y: curY }, viewport);
+        setRoiBox(box);
+
+        // Tap-to-Center (single click / minimal drag <= 20px)
+        if (box.width <= 20 && box.height <= 20) {
+            const clickX = Math.max(viewport.x, Math.min(viewport.x + viewport.width, curX));
+            const clickY = Math.max(viewport.y, Math.min(viewport.y + viewport.height, curY));
+
+            const tap = calculateTapToCenter(
+                clickX,
+                clickY,
+                viewport,
+                0,
+                {
+                    hfovWide: lensHfov,
+                    maxZoomMultiplier: lensMaxZoom,
+                    ticksPerDegreePan: ticksPerDeg,
+                    ticksPerDegreeTilt: ticksPerDeg,
+                    panTrimPercent: panTrim,
+                    tiltTrimPercent: tiltTrim
+                },
+                presetSpeed || speed || 12
+            );
+
+            const tapBox: SelectionBox = {
+                x: Math.max(viewport.x, Math.min(viewport.x + viewport.width - 64, Math.round(clickX - 32))),
+                y: Math.max(viewport.y, Math.min(viewport.y + viewport.height - 36, Math.round(clickY - 18))),
+                width: 64,
+                height: 36 // 16:9
+            };
+            setRoiBox(tapBox);
+
+            const tapCalc: RoiFramingResult = {
+                deltaPanTicks: tap.deltaPanTicks,
+                deltaTiltTicks: tap.deltaTiltTicks,
+                deltaPanDeg: tap.deltaPanDeg,
+                deltaTiltDeg: tap.deltaTiltDeg,
+                targetZoomVisca: 0,
+                scaleFactor: 1.0,
+                centerNormX: (clickX - (viewport.x + viewport.width / 2)) / (viewport.width / 2),
+                centerNormY: ((viewport.y + viewport.height / 2) - clickY) / (viewport.height / 2),
+                panSpeed: tap.panSpeed,
+                tiltSpeed: tap.tiltSpeed,
+                zoomDelayMs: 0,
+                isMaxZoomClamped: false,
+                targetMagnification: 1.0
+            };
+            setFramingCalc(tapCalc);
+
+            if (roiMode === 'direct') {
+                executeFramingMove(tapCalc);
+            }
+        } else {
+            // Direct synchronous calculation of the final dragged box to avoid any stale React state
+            const finalCalc = calculateRoiFraming(
+                box,
+                viewport,
+                0,
+                {
+                    hfovWide: lensHfov,
+                    maxZoomMultiplier: lensMaxZoom,
+                    ticksPerDegreePan: ticksPerDeg,
+                    ticksPerDegreeTilt: ticksPerDeg,
+                    panTrimPercent: panTrim,
+                    tiltTrimPercent: tiltTrim,
+                    zoomTrimPercent: zoomTrim
+                },
+                presetSpeed || speed || 12
+            );
+            setFramingCalc(finalCalc);
+
+            if (roiMode === 'direct') {
+                executeFramingMove(finalCalc);
+            }
+        }
+    }, [isDrawingRoi, roiStart, videoFit, lensHfov, lensMaxZoom, ticksPerDeg, panTrim, tiltTrim, zoomTrim, presetSpeed, speed, roiMode, executeFramingMove]);
+
 
     // ========== VIRTUAL JOYSTICK ("MANCHE") LOGIC ==========
     const stopManche = useCallback(() => {
@@ -495,12 +791,252 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                 }} />
             )}
 
+            {/* Interactive ROI Selection & Framing Layer (Ativa ao segurar CTRL ou em desenho) */}
+            {roiActive && (
+                <div
+                    ref={previewContainerRef}
+                    onPointerDown={handleRoiPointerDown}
+                    onPointerMove={handleRoiPointerMove}
+                    onPointerUp={handleRoiPointerUp}
+                    onPointerCancel={handleRoiPointerUp}
+                    style={{
+                        position: 'absolute',
+                        inset: 0,
+                        zIndex: (isCtrlKeyHeld || isDrawingRoi || roiBox) ? 10 : 0,
+                        pointerEvents: (isCtrlKeyHeld || isDrawingRoi || roiBox) ? 'auto' : 'none',
+                        cursor: (isCtrlKeyHeld || isDrawingRoi) ? 'crosshair' : 'default',
+                        touchAction: 'none',
+                        userSelect: 'none'
+                    }}
+                >
+                    {/* Helper Hint Badge when holding CTRL and idle */}
+                    {isCtrlKeyHeld && !roiBox && !isDrawingRoi && (
+                        <div style={{
+                            position: 'absolute',
+                            top: 40,
+                            left: '50%',
+                            transform: 'translateX(-50%)',
+                            background: 'rgba(0, 229, 255, 0.9)',
+                            color: '#000',
+                            padding: '4px 12px',
+                            borderRadius: '20px',
+                            fontSize: '11px',
+                            fontWeight: '900',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            boxShadow: '0 0 15px rgba(0, 229, 255, 0.8), 0 2px 8px rgba(0,0,0,0.8)',
+                            pointerEvents: 'none',
+                            animation: 'pulse 1.5s infinite'
+                        }}>
+                            <Target size={13} strokeWidth={3} />
+                            <span>🎯 CTRL ATIVO: ARRASTE NO VÍDEO PARA ENQUADRAR</span>
+                        </div>
+                    )}
+
+                    {/* Active Selection Box */}
+                    {roiBox && (
+                        <div style={{
+                            position: 'absolute',
+                            left: roiBox.x,
+                            top: roiBox.y,
+                            width: roiBox.width,
+                            height: roiBox.height,
+                            border: framingFlash ? '2px solid #4caf50' : '2px solid #00e5ff',
+                            boxShadow: framingFlash
+                                ? '0 0 20px rgba(76, 175, 80, 0.9), inset 0 0 15px rgba(76, 175, 80, 0.3)'
+                                : '0 0 15px rgba(0, 229, 255, 0.7), inset 0 0 10px rgba(0, 229, 255, 0.2)',
+                            background: 'rgba(0, 229, 255, 0.1)',
+                            borderRadius: '4px',
+                            pointerEvents: 'none',
+                            transition: 'border-color 0.2s ease, box-shadow 0.2s ease'
+                        }}>
+                            {/* Rule of Thirds Guides */}
+                            <div style={{ position: 'absolute', top: '33.33%', left: 0, right: 0, height: '1px', background: 'rgba(255,255,255,0.25)', borderTop: '1px dashed rgba(0,229,255,0.4)' }} />
+                            <div style={{ position: 'absolute', top: '66.66%', left: 0, right: 0, height: '1px', background: 'rgba(255,255,255,0.25)', borderTop: '1px dashed rgba(0,229,255,0.4)' }} />
+                            <div style={{ position: 'absolute', left: '33.33%', top: 0, bottom: 0, width: '1px', background: 'rgba(255,255,255,0.25)', borderLeft: '1px dashed rgba(0,229,255,0.4)' }} />
+                            <div style={{ position: 'absolute', left: '66.66%', top: 0, bottom: 0, width: '1px', background: 'rgba(255,255,255,0.25)', borderLeft: '1px dashed rgba(0,229,255,0.4)' }} />
+
+                            {/* Center Crosshair */}
+                            <div style={{
+                                position: 'absolute',
+                                top: '50%',
+                                left: '50%',
+                                transform: 'translate(-50%, -50%)',
+                                color: '#00e5ff',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                filter: 'drop-shadow(0 0 4px rgba(0,0,0,0.9))'
+                            }}>
+                                <Crosshair size={18} strokeWidth={2.5} />
+                            </div>
+
+                            {/* Corner Markers */}
+                            <div style={{ position: 'absolute', top: -3, left: -3, width: 8, height: 8, borderTop: '2px solid #fff', borderLeft: '2px solid #fff' }} />
+                            <div style={{ position: 'absolute', top: -3, right: -3, width: 8, height: 8, borderTop: '2px solid #fff', borderRight: '2px solid #fff' }} />
+                            <div style={{ position: 'absolute', bottom: -3, left: -3, width: 8, height: 8, borderBottom: '2px solid #fff', borderLeft: '2px solid #fff' }} />
+                            <div style={{ position: 'absolute', bottom: -3, right: -3, width: 8, height: 8, borderBottom: '2px solid #fff', borderRight: '2px solid #fff' }} />
+
+                            {/* Floating HUD Info Pill */}
+                            {framingCalc && (
+                                <div style={{
+                                    position: 'absolute',
+                                    bottom: roiBox.height > 50 ? '6px' : '-26px',
+                                    left: '50%',
+                                    transform: 'translateX(-50%)',
+                                    background: 'rgba(10, 15, 25, 0.9)',
+                                    color: '#fff',
+                                    padding: '2px 8px',
+                                    borderRadius: '4px',
+                                    fontSize: '9px',
+                                    fontWeight: 'bold',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    whiteSpace: 'nowrap',
+                                    border: '1px solid rgba(0, 229, 255, 0.5)',
+                                    backdropFilter: 'blur(4px)',
+                                    boxShadow: '0 2px 6px rgba(0,0,0,0.6)'
+                                }}>
+                                    <span style={{ background: '#00e5ff', color: '#000', padding: '1px 4px', borderRadius: '2px', fontSize: '8px', fontWeight: '900' }}>16:9</span>
+                                    <span style={{ color: framingCalc.isMaxZoomClamped ? '#ff9800' : '#00e5ff' }}>
+                                        🔍 {framingCalc.targetMagnification.toFixed(1)}x{framingCalc.isMaxZoomClamped ? ' (Máx)' : ''}
+                                    </span>
+                                    <span style={{ color: '#aaa' }}>|</span>
+                                    <span style={{ color: '#ffca28' }}>P: {framingCalc.deltaPanDeg >= 0 ? `+${framingCalc.deltaPanDeg.toFixed(1)}` : framingCalc.deltaPanDeg.toFixed(1)}°</span>
+                                    <span style={{ color: '#ffca28' }}>T: {framingCalc.deltaTiltDeg >= 0 ? `+${framingCalc.deltaTiltDeg.toFixed(1)}` : framingCalc.deltaTiltDeg.toFixed(1)}°</span>
+                                    <span style={{ color: '#aaa' }}>|</span>
+                                    <span style={{ color: '#64b5f6' }} title={`Velocidade Sincronizada: Pan=${framingCalc.panSpeed}, Tilt=${framingCalc.tiltSpeed}${framingCalc.zoomDelayMs > 0 ? `, Zoom Delay=${framingCalc.zoomDelayMs}ms` : ''}`}>
+                                        🏃 P:{framingCalc.panSpeed} T:{framingCalc.tiltSpeed}
+                                    </span>
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {/* Confirmation Floating Pill if mode is 'confirm' */}
+                    {roiMode === 'confirm' && roiBox && framingCalc && !isDrawingRoi && (
+                        <div
+                            className="no-roi-drag"
+                            style={{
+                                position: 'absolute',
+                                top: Math.max(35, roiBox.y - 36),
+                                left: Math.max(10, Math.min(roiBox.x + roiBox.width / 2, (previewContainerRef.current?.clientWidth || 300) - 90)),
+                                transform: 'translateX(-50%)',
+                                zIndex: 10,
+                                display: 'flex',
+                                gap: '4px',
+                                pointerEvents: 'auto'
+                            }}
+                        >
+                            <button
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    executeFramingMove(framingCalc);
+                                }}
+                                disabled={isFramingExecuting}
+                                style={{
+                                    background: isFramingExecuting ? '#ff9800' : '#4caf50',
+                                    color: '#fff',
+                                    border: '1px solid rgba(255,255,255,0.4)',
+                                    borderRadius: '4px',
+                                    padding: '4px 10px',
+                                    fontSize: '11px',
+                                    fontWeight: 'bold',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    cursor: 'pointer',
+                                    boxShadow: '0 2px 10px rgba(0,0,0,0.8), 0 0 10px rgba(76,175,80,0.5)',
+                                    transition: 'all 0.15s ease',
+                                    animation: isFramingExecuting ? 'none' : 'pulse 1s infinite'
+                                }}
+                                title="Executar Enquadramento PTZ"
+                            >
+                                <Check size={13} strokeWidth={3} />
+                                {isFramingExecuting ? 'ENQUADRANDO...' : 'ENQUADRAR'}
+                            </button>
+                            <button
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    setRoiBox(null);
+                                    setFramingCalc(null);
+                                }}
+                                style={{
+                                    background: '#d32f2f',
+                                    color: '#fff',
+                                    border: '1px solid rgba(255,255,255,0.3)',
+                                    borderRadius: '4px',
+                                    padding: '4px 6px',
+                                    fontSize: '11px',
+                                    cursor: 'pointer',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    boxShadow: '0 2px 6px rgba(0,0,0,0.6)'
+                                }}
+                                title="Cancelar Seleção"
+                            >
+                                <X size={13} strokeWidth={2.5} />
+                            </button>
+                        </div>
+                    )}
+                </div>
+            )}
+
             {/* Top Bar */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '4px 8px', background: `rgba(10,10,10,${Math.min(0.75, (btnOpacity / 100) * 0.8 + 0.2)})`, backdropFilter: btnOpacity > 0 ? 'blur(4px)' : 'none', zIndex: 5, borderBottom: '1px solid rgba(255,255,255,0.1)' }}>
                 <div style={{ fontSize: '10px', display: 'flex', alignItems: 'center', gap: '4px', color: connected ? '#4caf50' : '#f44336', fontWeight: 'bold' }}>
                     <Activity size={11} /> {connected ? 'ONLINE' : 'OFFLINE'}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <button
+                        onClick={() => setRoiActive(!roiActive)}
+                        style={{
+                            background: roiActive ? (isCtrlKeyHeld ? '#fff' : '#00e5ff') : 'transparent',
+                            color: roiActive ? '#000' : '#00e5ff',
+                            border: '1px solid #00e5ff',
+                            fontSize: '9px',
+                            padding: '2px 6px',
+                            borderRadius: '3px',
+                            cursor: 'pointer',
+                            fontWeight: 'bold',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '3px',
+                            boxShadow: roiActive ? (isCtrlKeyHeld ? '0 0 12px #fff' : '0 0 8px rgba(0,229,255,0.7)') : 'none',
+                            transition: 'all 0.15s ease'
+                        }}
+                        title="Enquadramento ROI: Segure a tecla CTRL e arraste no vídeo para enquadrar"
+                    >
+                        <Target size={11} /> {roiActive ? (isCtrlKeyHeld ? '🎯 CTRL' : 'ROI (CTRL)') : 'ROI OFF'}
+                    </button>
+
+                    <button
+                        onClick={() => {
+                            sendPtz('zoom-direct', { zoom: 0 });
+                            setLiveZoomVisca(0);
+                        }}
+                        style={{
+                            background: '#2196f3',
+                            color: '#fff',
+                            border: '1px solid rgba(255,255,255,0.3)',
+                            fontSize: '9px',
+                            padding: '2px 6px',
+                            borderRadius: '3px',
+                            cursor: 'pointer',
+                            fontWeight: 'bold',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '3px',
+                            transition: 'all 0.15s ease'
+                        }}
+                        title="Abrir todo o zoom da câmera (1x Wide)"
+                    >
+                        <Maximize2 size={11} /> 1x WIDE
+                    </button>
+
                     <AnimatedEye open={showIcons} onClick={() => setShowIcons(!showIcons)} />
                     <button onClick={handleReset} style={{ background: '#d32f2f', border: 'none', color: '#fff', fontSize: '9px', padding: '2px 6px', borderRadius: '3px', cursor: 'pointer', opacity: 0.9, fontWeight: 'bold' }} title="Fix frozen connection">RESET VISCA</button>
                 </div>
@@ -701,6 +1237,64 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                                 <span style={{ fontSize: '9px', color: '#4caf50', width: '30px', fontWeight: 'bold', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }}>{previewOpacity}%</span>
                                 <input type="range" min="10" max="100" step="5" title={`Opacidade do Vídeo: ${previewOpacity}%`} value={previewOpacity} onChange={e => setPreviewOpacity(parseInt(e.target.value))} style={{ flex: 1, height: '3px', accentColor: '#4caf50', cursor: 'pointer' }} />
                             </div>
+                        </div>
+
+                        {/* ROI Framing Toggle Row */}
+                        <div style={{
+                            display: 'flex', gap: '4px', alignItems: 'center',
+                            background: roiActive
+                                ? `rgba(0, 150, 255, ${Math.max(0.2, btnOpacity / 100)})`
+                                : (btnOpacity > 0 ? `rgba(0,0,0,${Math.min(0.6, (btnOpacity / 100) * 0.7)})` : 'transparent'),
+                            border: roiActive ? '1px solid #00e5ff' : (btnOpacity > 0 ? `1px solid rgba(255,255,255,${(btnOpacity/100)*0.15})` : '1px solid transparent'),
+                            padding: '4px 6px',
+                            borderRadius: '4px',
+                            backdropFilter: btnOpacity > 0 ? 'blur(3px)' : 'none',
+                            transition: 'all 0.2s ease'
+                        }}>
+                            <button
+                                onClick={() => setRoiActive(!roiActive)}
+                                style={{
+                                    flex: 1,
+                                    background: roiActive ? '#00e5ff' : (btnOpacity > 0 ? `rgba(50,50,50,${btnOpacity/100})` : '#333'),
+                                    color: roiActive ? '#000' : '#fff',
+                                    border: 'none',
+                                    borderRadius: '3px',
+                                    padding: '5px 8px',
+                                    fontSize: '10px',
+                                    fontWeight: 'bold',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: '6px',
+                                    cursor: 'pointer',
+                                    boxShadow: roiActive ? '0 0 10px rgba(0,229,255,0.6)' : 'none',
+                                    transition: 'all 0.15s ease'
+                                }}
+                                title="Ativar/Desativar seleção de área no vídeo para enquadramento automático"
+                            >
+                                <Target size={13} strokeWidth={2.5} />
+                                {roiActive ? '🎯 ENQUADRAMENTO ATIVO' : '🎯 ATIVAR ROI (SELEÇÃO NO VÍDEO)'}
+                            </button>
+                            {roiActive && (
+                                <button
+                                    onClick={() => setRoiMode(roiMode === 'confirm' ? 'direct' : 'confirm')}
+                                    style={{
+                                        background: roiMode === 'confirm' ? '#ff9800' : '#4caf50',
+                                        color: '#fff',
+                                        border: 'none',
+                                        borderRadius: '3px',
+                                        padding: '5px 8px',
+                                        fontSize: '9px',
+                                        fontWeight: 'bold',
+                                        cursor: 'pointer',
+                                        boxShadow: '0 1px 4px rgba(0,0,0,0.5)',
+                                        transition: 'all 0.15s ease'
+                                    }}
+                                    title={roiMode === 'confirm' ? "Modo Confirmar: Exibe botão antes de mover a câmera" : "Modo Direto: Move imediatamente ao soltar o mouse"}
+                                >
+                                    {roiMode === 'confirm' ? '✓ CONFIRMAR' : '⚡ DIRETO'}
+                                </button>
+                            )}
                         </div>
 
                         {/* Presets Row */}
@@ -958,6 +1552,175 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                     <ControlGroup label="CAMERA IP (VISCA / WS)" icon={<Crosshair size={12} />}>
                         <input type="text" placeholder="IP da Câmera (ex: 192.168.5.163)" value={cameraIp} onChange={e => setCameraIp(e.target.value)} style={{ padding: '8px', background: '#333', color: '#fff', border: '1px solid #555', borderRadius: '4px' }} />
                     </ControlGroup>
+
+                    <ControlGroup label="CALIBRAÇÃO DE LENTE & ENQUADRAMENTO INTELIGENTE (ROI)" icon={<Target size={12} />}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px' }}>
+                                    <span style={{ color: '#bbb' }}>📐 Campo de Visão Horizontal (HFOV Wide):</span>
+                                    <span style={{ color: '#00e5ff', fontWeight: 'bold' }}>{lensHfov.toFixed(0)}°</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min="30"
+                                    max="120"
+                                    step="1"
+                                    value={lensHfov}
+                                    onChange={e => setLensHfov(parseFloat(e.target.value))}
+                                    style={{ width: '100%', height: '4px', accentColor: '#00e5ff', cursor: 'pointer' }}
+                                />
+                                <div className="ccu-row" style={{ marginTop: '2px' }}>
+                                    <OptionBtn label="45° (Tele)" onClick={() => setLensHfov(45)} tooltip="Lentes mais fechadas" />
+                                    <OptionBtn label="60° (Padrão)" onClick={() => setLensHfov(60)} tooltip="Padrão câmeras 20x/30x" />
+                                    <OptionBtn label="72° (Wide)" onClick={() => setLensHfov(72)} tooltip="Lentes angulares" />
+                                    <OptionBtn label="90° (Ultra)" onClick={() => setLensHfov(90)} tooltip="Lentes abertas" />
+                                </div>
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px' }}>
+                                    <span style={{ color: '#bbb' }}>🔍 Zoom Óptico Máximo da Lente:</span>
+                                    <span style={{ color: '#ff9800', fontWeight: 'bold' }}>{lensMaxZoom.toFixed(0)}x</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min="5"
+                                    max="40"
+                                    step="1"
+                                    value={lensMaxZoom}
+                                    onChange={e => setLensMaxZoom(parseFloat(e.target.value))}
+                                    style={{ width: '100%', height: '4px', accentColor: '#ff9800', cursor: 'pointer' }}
+                                />
+                                <div className="ccu-row" style={{ marginTop: '2px' }}>
+                                    <OptionBtn label="12x" onClick={() => setLensMaxZoom(12)} />
+                                    <OptionBtn label="20x (Padrão)" onClick={() => setLensMaxZoom(20)} />
+                                    <OptionBtn label="30x" onClick={() => setLensMaxZoom(30)} />
+                                </div>
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px' }}>
+                                    <span style={{ color: '#bbb' }}>⚙️ Resolução VISCA (Ticks por Grau de Pan/Tilt):</span>
+                                    <span style={{ color: '#64b5f6', fontWeight: 'bold' }}>{ticksPerDeg.toFixed(1)}</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min="6"
+                                    max="60"
+                                    step="0.2"
+                                    value={ticksPerDeg}
+                                    onChange={e => setTicksPerDeg(parseFloat(e.target.value))}
+                                    style={{ width: '100%', height: '4px', accentColor: '#64b5f6', cursor: 'pointer' }}
+                                />
+                                <div className="ccu-row" style={{ marginTop: '2px' }}>
+                                    <OptionBtn label="14.4 (Sony)" onClick={() => setTicksPerDeg(14.4)} tooltip="Padrão Sony VISCA clássico" />
+                                    <OptionBtn label="20.0 (PTZOptics)" onClick={() => setTicksPerDeg(20.0)} tooltip="Padrão PTZOptics / NDI" />
+                                    <OptionBtn label="28.0 (Minrray)" onClick={() => setTicksPerDeg(28.0)} tooltip="Câmeras Minrray / AVIPas" />
+                                    <OptionBtn label="35.0 (High Sens)" onClick={() => setTicksPerDeg(35.0)} tooltip="Câmeras de alta sensibilidade" />
+                                </div>
+                            </div>
+
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#222', padding: '6px 8px', borderRadius: '4px', marginTop: '2px' }}>
+                                <span style={{ fontSize: '10px', color: '#bbb' }}>Modo de Execução Padrão:</span>
+                                <div style={{ display: 'flex', gap: '4px' }}>
+                                    <button
+                                        onClick={() => setRoiMode('confirm')}
+                                        style={{
+                                            padding: '4px 8px',
+                                            background: roiMode === 'confirm' ? '#ff9800' : '#333',
+                                            color: '#fff',
+                                            border: 'none',
+                                            borderRadius: '3px',
+                                            fontSize: '9px',
+                                            fontWeight: 'bold',
+                                            cursor: 'pointer'
+                                        }}
+                                        title="Exibe botão para confirmar antes de mover"
+                                    >
+                                        ✓ CONFIRMAR
+                                    </button>
+                                    <button
+                                        onClick={() => setRoiMode('direct')}
+                                        style={{
+                                            padding: '4px 8px',
+                                            background: roiMode === 'direct' ? '#4caf50' : '#333',
+                                            color: '#fff',
+                                            border: 'none',
+                                            borderRadius: '3px',
+                                            fontSize: '9px',
+                                            fontWeight: 'bold',
+                                            cursor: 'pointer'
+                                        }}
+                                        title="Move a câmera imediatamente ao soltar o clique"
+                                    >
+                                        ⚡ DIRETO
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </ControlGroup>
+
+                    <ControlGroup label="AJUSTE FINO DE GANHO & TRIMS AO VIVO" icon={<Sliders size={12} />}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px' }}>
+                                    <span style={{ color: '#bbb' }}>↔️ Trim Horizontal (Pan Gain):</span>
+                                    <span style={{ color: panTrim >= 0 ? '#4caf50' : '#ff9800', fontWeight: 'bold' }}>{panTrim > 0 ? `+${panTrim}%` : `${panTrim}%`}</span>
+                                </div>
+                                <input
+                                    type="range" min="-50" max="50" step="1"
+                                    value={panTrim}
+                                    onChange={e => setPanTrim(parseFloat(e.target.value))}
+                                    style={{ width: '100%', height: '4px', accentColor: '#00e5ff', cursor: 'pointer' }}
+                                />
+                                <div className="ccu-row" style={{ marginTop: '2px' }}>
+                                    <OptionBtn label="-45%" onClick={() => setPanTrim(-45)} />
+                                    <OptionBtn label="-35% (Calibrado)" onClick={() => setPanTrim(-35)} />
+                                    <OptionBtn label="-20%" onClick={() => setPanTrim(-20)} />
+                                    <OptionBtn label="0% (Neutro)" onClick={() => setPanTrim(0)} />
+                                </div>
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px' }}>
+                                    <span style={{ color: '#bbb' }}>↕️ Trim Vertical (Tilt Gain):</span>
+                                    <span style={{ color: tiltTrim >= 0 ? '#4caf50' : '#ff9800', fontWeight: 'bold' }}>{tiltTrim > 0 ? `+${tiltTrim}%` : `${tiltTrim}%`}</span>
+                                </div>
+                                <input
+                                    type="range" min="-50" max="50" step="1"
+                                    value={tiltTrim}
+                                    onChange={e => setTiltTrim(parseFloat(e.target.value))}
+                                    style={{ width: '100%', height: '4px', accentColor: '#00e5ff', cursor: 'pointer' }}
+                                />
+                                <div className="ccu-row" style={{ marginTop: '2px' }}>
+                                    <OptionBtn label="0% (Neutro)" onClick={() => setTiltTrim(0)} />
+                                    <OptionBtn label="+20%" onClick={() => setTiltTrim(20)} />
+                                    <OptionBtn label="+25% (Perfeito)" onClick={() => setTiltTrim(25)} />
+                                    <OptionBtn label="+35%" onClick={() => setTiltTrim(35)} />
+                                </div>
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px' }}>
+                                    <span style={{ color: '#bbb' }}>🔍 Trim de Zoom (Ganho de Aproximação):</span>
+                                    <span style={{ color: zoomTrim >= 0 ? '#4caf50' : '#ff9800', fontWeight: 'bold' }}>{zoomTrim > 0 ? `+${zoomTrim}%` : `${zoomTrim}%`}</span>
+                                </div>
+                                <input
+                                    type="range" min="-50" max="150" step="5"
+                                    value={zoomTrim}
+                                    onChange={e => setZoomTrim(parseFloat(e.target.value))}
+                                    style={{ width: '100%', height: '4px', accentColor: '#ff9800', cursor: 'pointer' }}
+                                />
+                                <div className="ccu-row" style={{ marginTop: '2px' }}>
+                                    <OptionBtn label="0% (Neutro)" onClick={() => setZoomTrim(0)} />
+                                    <OptionBtn label="+50%" onClick={() => setZoomTrim(50)} />
+                                    <OptionBtn label="+75% (Calibrado)" onClick={() => setZoomTrim(75)} />
+                                    <OptionBtn label="+100%" onClick={() => setZoomTrim(100)} />
+                                </div>
+                            </div>
+                        </div>
+                    </ControlGroup>
+
                     <ControlGroup label="PROPORÇÃO DO VÍDEO (ASPECT RATIO)" icon={<Aperture size={12} />}>
                         <div className="ccu-row">
                             <OptionBtn label="16:9 Real (Contain)" onClick={() => setVideoFit('contain')} tooltip="Exibe imagem 16:9 completa sem cortes" />
