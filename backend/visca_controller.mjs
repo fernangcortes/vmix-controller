@@ -1,8 +1,8 @@
 import dgram from 'dgram';
 import { Buffer } from 'buffer';
 
-const CAMERA_IP = '10.90.0.159'; // Datavideo PTC-140
-const CAMERA_PORT = 52381; // Sony VISCA over IP Port
+const getCameraIp = (targetIp) => targetIp || process.env.CAMERA_IP || '192.168.5.163';
+const CAMERA_PORT = process.env.CAMERA_PORT ? parseInt(process.env.CAMERA_PORT, 10) : 52381; // Sony VISCA over IP Port
 
 let client = null;
 let sequenceNumber = 1; // Start at 1
@@ -46,8 +46,9 @@ function initSocket() {
     client.bind(); // Bind to random port
 }
 
-export function resetSequenceNumber() {
-    console.log("[VISCA] Resetting Sequence & Socket...");
+export function resetSequenceNumber(targetIp) {
+    const cameraIp = getCameraIp(targetIp);
+    console.log(`[VISCA] Resetting Sequence & Socket for ${cameraIp}...`);
     sequenceNumber = 1;
     initSocket();
 
@@ -55,7 +56,7 @@ export function resetSequenceNumber() {
     const ifClearPayload = Buffer.from([0x01, 0x00, 0x00, 0x01]);
     const packet = wrapSonyVisca(ifClearPayload);
 
-    if (client) client.send(packet, CAMERA_PORT, CAMERA_IP, (err) => {
+    if (client) client.send(packet, CAMERA_PORT, cameraIp, (err) => {
         if (err) console.error("Reset Send Error:", err);
     });
 }
@@ -117,7 +118,8 @@ export function sendVisca(commandType, params = {}) {
     if (!client) initSocket();
 
     let payload = null;
-    let { speed, direction, id, action, mode } = params;
+    let { speed, direction, id, action, mode, ip } = params;
+    const cameraIp = getCameraIp(ip);
 
     // Defaults
     if (!speed) speed = 0x0C; // mid speed
@@ -148,7 +150,7 @@ export function sendVisca(commandType, params = {}) {
                 const ps = Math.max(1, Math.min(0x18, speed));
                 const primePacket = wrapSonyVisca(Buffer.from([0x81, 0x01, 0x06, 0x01, ps, ps, 0x03, 0x03, 0xFF]));
                 console.log(`[VISCA] > Preset speed prime: ${ps}`);
-                if (client) client.send(primePacket, CAMERA_PORT, CAMERA_IP, () => { });
+                if (client) client.send(primePacket, CAMERA_PORT, cameraIp, () => { });
             }
             payload = VISCA.Recall(id);
             break;
@@ -184,7 +186,7 @@ export function sendVisca(commandType, params = {}) {
         case 'wbTrigger': payload = VISCA.WBTrigger(); break;
 
         // System
-        case 'resetError': resetSequenceNumber(); return;
+        case 'resetError': resetSequenceNumber(ip); return;
         case 'inquiryVersion': payload = VISCA.InquiryVersion(); break;
 
         default: console.log("Unknown command:", commandType); return;
@@ -192,10 +194,10 @@ export function sendVisca(commandType, params = {}) {
 
     if (payload) {
         const packets = wrapSonyVisca(payload);
-        console.log(`[VISCA] > Tx to ${CAMERA_IP}:${CAMERA_PORT} : ${packets.toString('hex')}`);
+        console.log(`[VISCA] > Tx to ${cameraIp}:${CAMERA_PORT} : ${packets.toString('hex')}`);
 
         if (client) {
-            client.send(packets, CAMERA_PORT, CAMERA_IP, (err) => {
+            client.send(packets, CAMERA_PORT, cameraIp, (err) => {
                 if (err) console.error('[VISCA] Tx Error:', err);
             });
         }

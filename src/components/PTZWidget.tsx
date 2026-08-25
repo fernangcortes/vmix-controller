@@ -5,7 +5,7 @@ declare const Wfs: any; // Loaded globally from /wfs.js
 
 const getBackendUrl = () => `http://${window.location.hostname}:3001`;
 const getSnapshotUrl = (host: string, port: string, key: string) => `http://${host}:${port}/api/v1/image?key=${key}`;
-const CAMERA_WS_URL = 'ws://10.90.0.159:8088/live/av0';
+const DEFAULT_CAMERA_IP = '192.168.5.163';
 
 interface PTZWidgetProps { id: string; }
 
@@ -20,6 +20,8 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
     const [speed, setSpeed] = useState(12);
     const [presetSpeed, setPresetSpeed] = useState(8);
     const [imageUrl, setImageUrl] = useState<string | null>(null);
+    const [cameraIp, setCameraIp] = useState<string>(localStorage.getItem(`ptz_camera_ip_${id}`) || DEFAULT_CAMERA_IP);
+    const [videoFit, setVideoFit] = useState<string>(localStorage.getItem(`ptz_video_fit_${id}`) || 'contain');
     const [vmixInputKey, setVmixInputKey] = useState<string | null>(localStorage.getItem(`ptz_vmix_key_${id}`));
     const [connected, setConnected] = useState(true);
     const [activeBtn, setActiveBtn] = useState<string | null>(null);
@@ -40,6 +42,14 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
         if (vmixInputKey) localStorage.setItem(`ptz_vmix_key_${id}`, vmixInputKey);
     }, [vmixInputKey, id]);
 
+    useEffect(() => {
+        if (cameraIp) localStorage.setItem(`ptz_camera_ip_${id}`, cameraIp);
+    }, [cameraIp, id]);
+
+    useEffect(() => {
+        if (videoFit) localStorage.setItem(`ptz_video_fit_${id}`, videoFit);
+    }, [videoFit, id]);
+
     // Preview: WebSocket H.264 (default) or vMix snapshot (if key set)
     useEffect(() => {
         if (vmixInputKey) {
@@ -52,14 +62,15 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
         } else {
             // WebSocket H.264 live preview (direct from camera)
             setImageUrl(null);
+            const cameraWsUrl = `ws://${cameraIp}:8088/live/av0`;
             const initWfs = () => {
                 if (typeof Wfs === 'undefined' || !videoRef.current) return;
                 if (wfsRef.current) { wfsRef.current.destroy(); wfsRef.current = null; }
                 const wfs = new Wfs();
-                wfs.attachMedia(videoRef.current, CAMERA_WS_URL);
+                wfs.attachMedia(videoRef.current, cameraWsUrl);
                 videoRef.current.muted = true;
                 wfsRef.current = wfs;
-                console.log('[PTZ] WebSocket preview started:', CAMERA_WS_URL);
+                console.log('[PTZ] WebSocket preview started:', cameraWsUrl);
             };
             // Small delay to ensure video element is mounted
             const t = setTimeout(initWfs, 200);
@@ -68,17 +79,17 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                 if (wfsRef.current) { wfsRef.current.destroy(); wfsRef.current = null; }
             };
         }
-    }, [vmixInputKey]);
+    }, [vmixInputKey, cameraIp]);
 
     const sendPtz = useCallback(async (endpoint: string, body: any = {}) => {
         try {
             await fetch(`${backendUrl}/api/ptz/${endpoint}`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body)
+                body: JSON.stringify({ ...body, ip: cameraIp })
             });
             setConnected(true);
         } catch { setConnected(false); }
-    }, [backendUrl]);
+    }, [backendUrl, cameraIp]);
 
     // ========== EASE-IN / EASE-OUT RAMP for PAN/TILT ==========
     const clearRamp = () => {
@@ -216,7 +227,10 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
             {/* Live Video Preview (WebSocket H.264) */}
             {!vmixInputKey && (
                 <video ref={videoRef} autoPlay muted playsInline
-                    style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: 0.35, zIndex: 0 }}
+                    style={{
+                        position: 'absolute', top: 0, left: 0, width: '100%', height: '100%',
+                        objectFit: videoFit as any, opacity: 0.45, zIndex: 0
+                    }}
                 />
             )}
             {/* vMix Snapshot Preview */}
@@ -329,6 +343,16 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
             {/* === SETTINGS TAB === */}
             {activeTab === 'settings' && (
                 <div style={{ flex: 1, padding: '10px', zIndex: 1, background: 'rgba(5,5,5,0.95)', display: 'flex', flexDirection: 'column', gap: '15px' }}>
+                    <ControlGroup label="CAMERA IP (VISCA / WS)" icon={<Crosshair size={12} />}>
+                        <input type="text" placeholder="IP da Câmera (ex: 192.168.5.163)" value={cameraIp} onChange={e => setCameraIp(e.target.value)} style={{ padding: '8px', background: '#333', color: '#fff', border: '1px solid #555', borderRadius: '4px' }} />
+                    </ControlGroup>
+                    <ControlGroup label="PROPORÇÃO DO VÍDEO (ASPECT RATIO)" icon={<Aperture size={12} />}>
+                        <div className="ccu-row">
+                            <OptionBtn label="16:9 Real (Contain)" onClick={() => setVideoFit('contain')} tooltip="Exibe imagem 16:9 completa sem cortes" />
+                            <OptionBtn label="Preencher (Cover)" onClick={() => setVideoFit('cover')} tooltip="Preenche todo o widget cortando bordas" />
+                            <OptionBtn label="Esticar (Fill)" onClick={() => setVideoFit('fill')} tooltip="Força esticar 16:9 em todo o espaço" />
+                        </div>
+                    </ControlGroup>
                     <ControlGroup label="VMIX" icon={<Video size={12} />}>
                         <input type="text" placeholder="Input Key" value={vmixInputKey || ''} onChange={e => setVmixInputKey(e.target.value)} style={{ padding: '8px', background: '#333', color: '#fff', border: '1px solid #555', borderRadius: '4px' }} />
                     </ControlGroup>

@@ -712,7 +712,7 @@ var BufferController = function (_EventHandler) {
           ////////clg
           if ( this.media.error.code == 3) {
             console.log("err code3 :"+new Date());
-            window.location.reload();
+            // window.location.reload();
             
           }
          
@@ -836,7 +836,7 @@ var FlowController = function (_EventHandler) {
 			client = new WebSocket(data.uri);
 			client.onerror = function(event) {
 				console.error("WebSocket onerror observed:", event,new Date());
-				window.location.reload();
+				// window.location.reload();
 			};
 	  } else {
 		  console.log("uri is null!");
@@ -1769,7 +1769,7 @@ var EventHandler = function () {
       } catch (err) {
         console.log('internal error happened while processing ' + event + ':' + err.message);
         console.log("err time :"+new Date());
-        window.location.reload();
+        // window.location.reload();
 
         //   this.hls.trigger(Event.ERROR, {type: ErrorTypes.OTHER_ERROR, details: ErrorDetails.INTERNAL_EXCEPTION, fatal: false, event : event, err : err});
       }

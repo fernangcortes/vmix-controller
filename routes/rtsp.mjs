@@ -58,7 +58,8 @@ export function startRtspCapture(url) {
 }
 
 router.get('/frame', (req, res) => {
-    const url = req.query.url || 'rtsp://10.90.0.159/live/av0';
+    const defaultCameraIp = process.env.CAMERA_IP || '192.168.5.163';
+    const url = req.query.url || `rtsp://${defaultCameraIp}/live/av0`;
     if (!rtspProcess) startRtspCapture(url);
 
     if (latestRtspFrame) {
