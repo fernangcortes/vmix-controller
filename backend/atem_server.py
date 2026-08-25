@@ -124,62 +124,104 @@ async def get_inputs(request):
         return JSONResponse({"connected": False, "inputs": []})
 
     inputs = []
-    # PyATEMMax Inspection
-    print(f"DEBUG DIR: {dir(switcher)}")
     
-    # Try different known attributes for inputs
-    # Some forks use .inputs, .input, .videoSources
-    
-    # Fallback mock for now to unblock user while we investigate
-    if hasattr(switcher, 'input'):
-        source_map = switcher.input
-    elif hasattr(switcher, 'inputs'):
-        source_map = switcher.inputs
-    else:
-        # If we can't find it, return a generic list 1-8 based on spec
-        print("Could not find input map, using generic 1-8")
+    # In PyATEMMax, input labels and properties are stored in .inputProperties
+    if hasattr(switcher, 'inputProperties') and switcher.inputProperties:
+        try:
+            props = switcher.inputProperties
+            # Support both list/dict-like access
+            for i in range(1, 25):
+                try:
+                    prop = props[i]
+                    if prop is not None:
+                        long_name = getattr(prop, 'longName', None) or getattr(prop, 'name', f"Input {i}")
+                        short_name = getattr(prop, 'shortName', f"In{i}")
+                        # Filter out internal black/color bars if needed or include physical inputs
+                        inputs.append({
+                            "id": i,
+                            "name": str(long_name),
+                            "shortName": str(short_name)
+                        })
+                except (IndexError, KeyError):
+                    pass
+        except Exception as e:
+            print(f"Error reading inputProperties: {e}")
+
+    if not inputs:
+        # Generic 1-8 fallback if inputProperties is still synchronizing
         for i in range(1, 9):
             inputs.append({"id": i, "name": f"Camera {i}", "shortName": f"C{i}"})
-        return JSONResponse({"inputs": inputs})
 
-    for src_id, src in source_map.items():
-        inputs.append({
-            "id": src_id,
-            "name": getattr(src, 'longName', str(src_id)),
-            "shortName": getattr(src, 'shortName', str(src_id))
-        })
-    
-    # Sort by ID
     inputs.sort(key=lambda x: x["id"])
-    # print(f"Returning {len(inputs)} inputs: {inputs}") # DEBUG
     return JSONResponse({"inputs": inputs})
+
+async def get_info(request):
+    """Returns ATEM hardware model and metadata"""
+    if not switcher.connected:
+        return JSONResponse({"connected": False, "error": "ATEM disconnected"}, status_code=503)
+
+    model_name = str(getattr(switcher, 'atemModel', 'Unknown ATEM'))
+    proto_ver = str(getattr(switcher, 'protocolVersion', 'Unknown'))
+    video_mode = str(getattr(switcher, 'videoMode', 'Unknown'))
+
+    topology_info = {}
+    if hasattr(switcher, 'topology') and switcher.topology:
+        top = switcher.topology
+        for attr in dir(top):
+            if not attr.startswith('_'):
+                val = getattr(top, attr)
+                if isinstance(val, (int, str, bool, float)):
+                    topology_info[attr] = val
+
+    return JSONResponse({
+        "connected": True,
+        "ip": ATEM_IP,
+        "model": model_name,
+        "protocolVersion": proto_ver,
+        "videoMode": video_mode,
+        "topology": topology_info
+    })
 
 async def cut(request):
     if not switcher.connected:
         return JSONResponse({"error": "Not connected"}, status_code=503)
     
-    data = await request.json()
-    input_id = data.get("input")
+    input_id = None
+    try:
+        data = await request.json()
+        if isinstance(data, dict):
+            input_id = data.get("input")
+    except Exception:
+        pass
     
     if input_id is not None:
-        # If input is specified, it means direct cut to that input (Hot Cut)
-        # Standard Cut button usually just swaps PGM/PVW.
-        # Direct Cut means: Set PGM to input.
-        print(f"Direct Cut to: {input_id}")
+        print(f"Direct Cut to input: {input_id}")
         switcher.setProgramInputVideoSource(0, int(input_id))
     else:
-        # Standard Cut transition
-        print("Performing Cut Transition")
+        print("Performing Cut Transition (Swap PGM/PVW)")
         switcher.execCutME(0)
         
+    return JSONResponse({"status": "ok"})
+
+async def auto(request):
+    if not switcher.connected:
+        return JSONResponse({"error": "Not connected"}, status_code=503)
+    
+    print("Performing Auto Transition (Fade)")
+    switcher.execAutoME(0)
     return JSONResponse({"status": "ok"})
 
 async def preview(request):
     if not switcher.connected:
         return JSONResponse({"error": "Not connected"}, status_code=503)
     
-    data = await request.json()
-    input_id = data.get("input")
+    input_id = None
+    try:
+        data = await request.json()
+        if isinstance(data, dict):
+            input_id = data.get("input")
+    except Exception:
+        pass
     
     if input_id is not None:
         print(f"Set PVW to: {input_id}")
@@ -197,7 +239,9 @@ middleware = [
 routes = [
     Route('/state', get_state),
     Route('/inputs', get_inputs),
+    Route('/info', get_info),
     Route('/cut', cut, methods=['POST']),
+    Route('/auto', auto, methods=['POST']),
     Route('/preview', preview, methods=['POST']),
 ]
 

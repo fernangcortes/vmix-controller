@@ -28,8 +28,12 @@ export const VMIX_COMMANDS: VmixCommand[] = [
     { name: 'Stinger1', category: 'Transition', description: 'Stinger 1 transition', params: [] },
     { name: 'Stinger2', category: 'Transition', description: 'Stinger 2 transition', params: [] },
 
-    // --- HYBRID CONTROL (ATEM + vMix) ---
-    { name: 'HybridCut', category: 'Hybrid', description: 'Cut on ATEM & vMix', params: [{ name: 'Input', type: 'text', description: 'vMix Input' }, { name: 'AtemInput', type: 'text', description: 'ATEM Input ID' }] },
+    // --- ATEM CONTROL ---
+    { name: 'AtemCut', category: 'ATEM', description: 'ATEM Direct Cut to Input', params: [{ name: 'Input', type: 'select', description: 'ATEM Camera Input' }] },
+    { name: 'AtemPreview', category: 'ATEM', description: 'ATEM Send to Preview', params: [{ name: 'Input', type: 'select', description: 'ATEM Camera Input' }] },
+    { name: 'AtemCutTransition', category: 'ATEM', description: 'ATEM Cut Transition (Swap PGM/PVW)', params: [] },
+    { name: 'AtemAuto', category: 'ATEM', description: 'ATEM Auto Transition', params: [] },
+    { name: 'HybridCut', category: 'ATEM', description: 'Cut on both ATEM & vMix', params: [{ name: 'Input', type: 'text', description: 'vMix Input' }, { name: 'AtemInput', type: 'select', description: 'ATEM Camera ID' }] },
 
 
     // --- INPUT CONTROL ---

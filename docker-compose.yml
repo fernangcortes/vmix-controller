@@ -24,10 +24,13 @@ services:
       - "host.docker.internal:host-gateway"
     environment:
       - VMIX_IP=${VMIX_IP}
+      - CAMERA_IP=${CAMERA_IP}
 
   atem:
     build: ./backend
     container_name: vmix-atem-be
+    volumes:
+      - ./backend:/app
     ports:
       - "8001:8000"
     extra_hosts:
