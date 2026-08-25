@@ -16,18 +16,18 @@ export const TitleListWidget: React.FC<TitleListWidgetProps> = ({ w, editMode, i
     return (
         <div style={{
             width: '100%', height: '100%', position: 'relative', background: '#1a1a1a',
-            borderRadius: '4px', border: '1px solid #444', overflow: 'hidden', display: 'flex', flexDirection: 'column',
+            borderRadius: '1px', border: '1px solid #444', overflow: 'hidden', display: 'flex', flexDirection: 'column',
             pointerEvents: editMode ? 'none' : 'auto'
         }}>
-            <div style={{ padding: '2px', background: '#333', fontSize: '10px', color: '#ccc', whiteSpace: 'nowrap', overflow: 'hidden' }}>
-                TITLE: {input?.shortTitle || 'Select Input'}
+            <div style={{ padding: '2px 4px', background: '#333', fontSize: '9px', color: '#ccc', whiteSpace: 'nowrap', overflow: 'hidden', fontWeight: 700 }}>
+                {input?.shortTitle || 'Select Input'}
             </div>
             <div style={{ flex: 1, overflowY: 'auto', padding: '2px', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(80px, 1fr))', gap: '2px' }}>
                 {[...Array(10)].map((_, i) => (
                     <button
                         key={i}
                         className="vmix-btn"
-                        style={{ fontSize: '10px', background: '#222', color: '#fff', border: '1px solid #444', height: '20px' }}
+                        style={{ fontSize: '9px', background: '#222', color: '#fff', border: '1px solid #444', height: '18px' }}
                         onMouseDown={(e) => {
                             if (!editMode && input) {
                                 e.stopPropagation();

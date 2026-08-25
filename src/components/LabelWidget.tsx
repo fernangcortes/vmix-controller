@@ -13,7 +13,7 @@ export const LabelWidget: React.FC<LabelWidgetProps> = ({ w, editMode }) => (
         justifyContent: w.props.justifyContent || 'center',
         background: w.props.background !== undefined ? w.props.background : 'transparent',
         color: w.props.color || '#ffffff',
-        fontSize: `${w.props.fontSize || 16}px`,
+        fontSize: `${w.props.fontSize || 12}px`,
         fontFamily: w.props.fontFamily || 'inherit',
         fontWeight: w.props.fontWeight || 'normal',
         fontStyle: w.props.fontStyle || 'normal',
@@ -21,7 +21,7 @@ export const LabelWidget: React.FC<LabelWidgetProps> = ({ w, editMode }) => (
         whiteSpace: 'pre-wrap',
         overflow: 'hidden',
         pointerEvents: editMode ? 'none' : 'auto',
-        padding: '5px'
+        padding: '2px 4px'
     }}>
         {w.props.text || 'Text Label'}
     </div>

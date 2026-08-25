@@ -139,7 +139,7 @@ export const ButtonWidget: React.FC<ButtonWidgetProps> = ({ w, editMode, onActio
         <div
             style={{
                 width: '100%', height: '100%', position: 'relative', display: 'flex', flexDirection: 'column',
-                background: '#111', borderRadius: getBorderRadius(), overflow: 'hidden', boxShadow: '0 2px 4px rgba(0,0,0,0.5)'
+                background: '#111', borderRadius: '1px', overflow: 'hidden', boxShadow: '0 2px 8px rgba(0,0,0,0.5)'
             }}
             onContextMenu={(e) => e.preventDefault()}
         >
@@ -160,14 +160,14 @@ export const ButtonWidget: React.FC<ButtonWidgetProps> = ({ w, editMode, onActio
                         (w.props.glowSize || 0) > 0 ? `0 0 ${w.props.glowSize}px ${w.props.glowColor || '#0ff'}` : '',
                         (w.props.shadowX || w.props.shadowY || w.props.shadowBlur) ? `${w.props.shadowX || 0}px ${w.props.shadowY || 0}px ${w.props.shadowBlur || 0}px ${w.props.shadowColor || 'rgba(0,0,0,0.5)'}` : ''
                     ].filter(Boolean).join(', ') || 'none',
-                    fontSize: (w.props.fontSize || 12) + 'px', fontWeight: 'bold', letterSpacing: '0.5px',
+                    fontSize: (w.props.fontSize || 10) + 'px', fontWeight: 'bold', letterSpacing: '0.5px',
                     cursor: editMode ? 'grab' : 'pointer',
                     pointerEvents: editMode ? 'none' : 'auto',
                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                     padding: '2px', whiteSpace: 'nowrap', textShadow: '0 1px 2px rgba(0,0,0,0.8)',
                     transition: 'background 0.1s',
                     overflow: 'hidden',
-                    borderRadius: w.props.shape === 'circle' ? '50%' : (w.props.shape === 'rectangle' ? '4px' : '8px')
+                    borderRadius: '1px'
                 }}
                 onMouseDown={(e) => handleMouseDown(e, 'main')}
                 title={w.props.label}
@@ -241,7 +241,7 @@ export const ButtonWidget: React.FC<ButtonWidgetProps> = ({ w, editMode, onActio
             {/* OVERLAY STRIP (1-4) - Fixed Height */}
             {(w.props.showOverlays !== false) && (
                 <div style={{
-                    height: '24px', display: 'flex', borderTop: '1px solid #222', background: '#1a1a1a',
+                    height: '18px', display: 'flex', borderTop: '1px solid #222', background: '#1a1a1a',
                     pointerEvents: editMode ? 'none' : 'auto'
                 }}>
                     {[1, 2, 3, 4].map((idx) => {
@@ -275,7 +275,7 @@ export const ButtonWidget: React.FC<ButtonWidgetProps> = ({ w, editMode, onActio
             {/* PREVIEW STRIP (PREV) - Fixed Height */}
             {w.props.showPreview && (
                 <div style={{
-                    height: '24px', display: 'flex', borderTop: '1px solid #222', background: '#1a1a1a',
+                    height: '18px', display: 'flex', borderTop: '1px solid #222', background: '#1a1a1a',
                     pointerEvents: editMode ? 'none' : 'auto'
                 }}>
                     <button

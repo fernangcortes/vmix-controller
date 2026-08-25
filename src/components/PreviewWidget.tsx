@@ -39,7 +39,7 @@ export const PreviewWidget: React.FC<PreviewWidgetProps> = ({ w, vmix, onAction,
                     height: '100%',
                     position: 'relative',
                     background: '#000',
-                    borderRadius: '4px',
+                    borderRadius: '1px',
                     overflow: 'hidden',
                     border: borderStyle,
                     boxSizing: 'border-box'
@@ -107,7 +107,7 @@ export const PreviewWidget: React.FC<PreviewWidgetProps> = ({ w, vmix, onAction,
     return (
         <div style={{
             width: '100%', height: '100%', position: 'relative',
-            background: '#000', borderRadius: '4px', overflow: 'hidden'
+            background: '#000', borderRadius: '1px', overflow: 'hidden'
         }}>
             {/* Layer B */}
             <img
