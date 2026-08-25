@@ -11,8 +11,8 @@ router.get('/config', (req, res) => {
 });
 
 router.post('/move', (req, res) => {
-    const { direction, speed, ip } = req.body;
-    sendVisca('move', { direction, speed: speed || 12, ip });
+    const { direction, speed, panSpeed, tiltSpeed, panDir, tiltDir, ip } = req.body;
+    sendVisca('move', { direction, speed: speed || 12, panSpeed, tiltSpeed, panDir, tiltDir, ip });
     res.json({ status: 'sent' });
 });
 

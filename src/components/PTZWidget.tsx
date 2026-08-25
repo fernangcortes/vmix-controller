@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Save, Menu, Activity, Crosshair, Sun, Eye, EyeOff, Settings, Aperture, Video, Clock, Layers, Sliders, RefreshCw } from 'lucide-react';
+import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Save, Menu, Activity, Crosshair, Sun, Eye, EyeOff, Settings, Aperture, Video, Clock, Layers, Sliders, RefreshCw, Disc } from 'lucide-react';
 
 declare const Wfs: any; // Loaded globally from /wfs.js
 
@@ -19,6 +19,10 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
     const [menuMode, setMenuMode] = useState(false);
     const [speed, setSpeed] = useState(12);
     const [presetSpeed, setPresetSpeed] = useState(8);
+    const [brakeMs, setBrakeMs] = useState<number>(() => {
+        const saved = localStorage.getItem(`ptz_brake_ms_${id}`);
+        return saved !== null ? parseInt(saved, 10) : 800;
+    });
     const [imageUrl, setImageUrl] = useState<string | null>(null);
     const [cameraIp, setCameraIp] = useState<string>(localStorage.getItem(`ptz_camera_ip_${id}`) || DEFAULT_CAMERA_IP);
     const [videoFit, setVideoFit] = useState<string>(localStorage.getItem(`ptz_video_fit_${id}`) || 'contain');
@@ -59,6 +63,32 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
     const zoomRampRef = useRef<{ interval: ReturnType<typeof setInterval> | null; dir: string | null; curSpeed: number }>({
         interval: null, dir: null, curSpeed: 0
     });
+
+    // Virtual Joystick ("Manche") States & Refs
+    const [manchePos, setManchePos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+    const [isDraggingManche, setIsDraggingManche] = useState(false);
+    const mancheContainerRef = useRef<HTMLDivElement>(null);
+    const mancheCommandRef = useRef<{ panDir: number; tiltDir: number; panSpeed: number; tiltSpeed: number } | null>(null);
+    const mancheIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const brakeRampRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+    const clearBrakeRamp = useCallback(() => {
+        if (brakeRampRef.current) {
+            clearInterval(brakeRampRef.current);
+            brakeRampRef.current = null;
+        }
+    }, []);
+
+    useEffect(() => {
+        return () => {
+            if (mancheIntervalRef.current) clearInterval(mancheIntervalRef.current);
+            if (brakeRampRef.current) clearInterval(brakeRampRef.current);
+        };
+    }, []);
+
+    useEffect(() => {
+        localStorage.setItem(`ptz_brake_ms_${id}`, String(brakeMs));
+    }, [brakeMs, id]);
 
     useEffect(() => {
         if (vmixInputKey) localStorage.setItem(`ptz_vmix_key_${id}`, vmixInputKey);
@@ -133,6 +163,150 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
         } catch { setConnected(false); }
     }, [backendUrl, cameraIp]);
 
+    // ========== VIRTUAL JOYSTICK ("MANCHE") LOGIC ==========
+    const stopManche = useCallback(() => {
+        if (mancheIntervalRef.current) {
+            clearInterval(mancheIntervalRef.current);
+            mancheIntervalRef.current = null;
+        }
+        clearBrakeRamp();
+        setIsDraggingManche(false);
+        setManchePos({ x: 0, y: 0 });
+
+        const initialCmd = mancheCommandRef.current;
+        if (!initialCmd || brakeMs <= 0) {
+            mancheCommandRef.current = null;
+            setActiveBtn(null);
+            sendPtz('move', { direction: 'stop' });
+            return;
+        }
+
+        const startPan = initialCmd.panDir !== 0x03 ? (initialCmd.panSpeed || 0) : 0;
+        const startTilt = initialCmd.tiltDir !== 0x03 ? (initialCmd.tiltSpeed || 0) : 0;
+
+        if (startPan <= 1 && startTilt <= 1) {
+            mancheCommandRef.current = null;
+            setActiveBtn(null);
+            sendPtz('move', { direction: 'stop' });
+            return;
+        }
+
+        const STEP_INTERVAL_MS = 45;
+        const totalSteps = Math.max(2, Math.round(brakeMs / STEP_INTERVAL_MS));
+        let step = 0;
+
+        brakeRampRef.current = setInterval(() => {
+            step++;
+            const t = Math.min(step / totalSteps, 1);
+            // Cubic ease-out deceleration curve for ultra smooth stop
+            const factor = (1 - t) * (1 - t) * (1 - t);
+            const curPan = Math.round(startPan * factor);
+            const curTilt = Math.round(startTilt * factor);
+
+            if (step >= totalSteps || (curPan <= 0 && curTilt <= 0)) {
+                clearBrakeRamp();
+                mancheCommandRef.current = null;
+                setActiveBtn(null);
+                sendPtz('move', { direction: 'stop' });
+            } else {
+                const stepCmd = {
+                    panDir: curPan > 0 ? initialCmd.panDir : 0x03,
+                    tiltDir: curTilt > 0 ? initialCmd.tiltDir : 0x03,
+                    panSpeed: Math.max(1, curPan),
+                    tiltSpeed: Math.max(1, curTilt)
+                };
+                mancheCommandRef.current = stepCmd;
+                sendPtz('move', stepCmd);
+            }
+        }, STEP_INTERVAL_MS);
+    }, [sendPtz, brakeMs, clearBrakeRamp]);
+
+    const updateMancheMovement = useCallback((dx: number, dy: number, maxRadius = 40) => {
+        const dist = Math.hypot(dx, dy);
+        const clampedDist = Math.min(dist, maxRadius);
+        const angle = Math.atan2(dy, dx);
+        const puckX = dist > 0 ? Math.cos(angle) * clampedDist : 0;
+        const puckY = dist > 0 ? Math.sin(angle) * clampedDist : 0;
+        setManchePos({ x: puckX, y: puckY });
+
+        const deadzone = 4;
+        if (dist < deadzone) {
+            if (mancheCommandRef.current) {
+                mancheCommandRef.current = null;
+                sendPtz('move', { direction: 'stop' });
+            }
+            setActiveBtn(null);
+            return;
+        }
+
+        const normX = puckX / maxRadius; // -1 .. +1
+        const normY = puckY / maxRadius; // -1 .. +1
+        const absX = Math.abs(normX);
+        const absY = Math.abs(normY);
+
+        // Thresholds for pan / tilt axis
+        const axisThreshold = 0.12;
+        const panDir = absX < axisThreshold ? 0x03 : (normX < 0 ? 0x01 : 0x02); // 1=Left, 2=Right, 3=Stop
+        const tiltDir = absY < axisThreshold ? 0x03 : (normY < 0 ? 0x01 : 0x02); // 1=Up, 2=Down, 3=Stop
+
+        const panSpeed = Math.max(1, Math.min(24, Math.round(absX * speed)));
+        const tiltSpeed = Math.max(1, Math.min(20, Math.round(absY * (speed * (20 / 24)))));
+
+        const cmd = { panDir, tiltDir, panSpeed, tiltSpeed };
+        mancheCommandRef.current = cmd;
+
+        // Feedback active direction name
+        let activeDirName = 'manche';
+        if (tiltDir === 0x01) activeDirName = panDir === 0x01 ? 'up-left' : panDir === 0x02 ? 'up-right' : 'up';
+        else if (tiltDir === 0x02) activeDirName = panDir === 0x01 ? 'down-left' : panDir === 0x02 ? 'down-right' : 'down';
+        else if (panDir === 0x01) activeDirName = 'left';
+        else if (panDir === 0x02) activeDirName = 'right';
+        setActiveBtn(activeDirName);
+
+        sendPtz('move', cmd);
+
+        if (!mancheIntervalRef.current) {
+            mancheIntervalRef.current = setInterval(() => {
+                if (mancheCommandRef.current) {
+                    sendPtz('move', mancheCommandRef.current);
+                }
+            }, 85);
+        }
+    }, [sendPtz, speed]);
+
+    const handleManchePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+        e.preventDefault();
+        e.stopPropagation();
+        clearBrakeRamp();
+        clearRamp();
+        try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch {}
+        setIsDraggingManche(true);
+
+        if (!mancheContainerRef.current) return;
+        const rect = mancheContainerRef.current.getBoundingClientRect();
+        const centerX = rect.left + rect.width / 2;
+        const centerY = rect.top + rect.height / 2;
+        const dx = e.clientX - centerX;
+        const dy = e.clientY - centerY;
+        updateMancheMovement(dx, dy, Math.min(rect.width, rect.height) * 0.45);
+    }, [clearBrakeRamp, updateMancheMovement]);
+
+    const handleManchePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+        if (!isDraggingManche || !mancheContainerRef.current) return;
+        e.preventDefault();
+        const rect = mancheContainerRef.current.getBoundingClientRect();
+        const centerX = rect.left + rect.width / 2;
+        const centerY = rect.top + rect.height / 2;
+        const dx = e.clientX - centerX;
+        const dy = e.clientY - centerY;
+        updateMancheMovement(dx, dy, Math.min(rect.width, rect.height) * 0.45);
+    }, [isDraggingManche, updateMancheMovement]);
+
+    const handleManchePointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+        try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId); } catch {}
+        stopManche();
+    }, [stopManche]);
+
     // ========== EASE-IN / EASE-OUT RAMP for PAN/TILT ==========
     const clearRamp = () => {
         if (rampRef.current.interval) { clearInterval(rampRef.current.interval); rampRef.current.interval = null; }
@@ -140,6 +314,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
 
     const handleMoveDown = (dir: string) => {
         clearRamp();
+        clearBrakeRamp();
         setActiveBtn(dir);
         const target = menuMode ? 1 : speed;
         rampRef.current.dir = dir;
@@ -166,27 +341,37 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
 
     const handleMoveUp = () => {
         clearRamp();
+        clearBrakeRamp();
         const fromSpeed = rampRef.current.curSpeed || 1;
         const dir = rampRef.current.dir;
-        if (!dir) { sendPtz('move', { direction: 'stop' }); setActiveBtn(null); return; }
+        if (!dir || brakeMs <= 0) {
+            sendPtz('move', { direction: 'stop' });
+            rampRef.current.dir = null;
+            rampRef.current.curSpeed = 0;
+            setActiveBtn(null);
+            return;
+        }
+
+        const STEP_INTERVAL_MS = 45;
+        const totalSteps = Math.max(2, Math.round(brakeMs / STEP_INTERVAL_MS));
         let step = 0;
 
-        rampRef.current.interval = setInterval(() => {
+        brakeRampRef.current = setInterval(() => {
             step++;
-            const t = Math.min(step / RAMP_STEPS, 1);
-            const eased = t * (2 - t); // quadratic ease-out: fast start, slow end
-            const s = Math.max(1, Math.round(fromSpeed * (1 - eased)));
+            const t = Math.min(step / totalSteps, 1);
+            const factor = (1 - t) * (1 - t) * (1 - t); // cubic ease-out
+            const s = Math.round(fromSpeed * factor);
             rampRef.current.curSpeed = s;
-            if (s <= 1 || step >= RAMP_STEPS) {
-                clearRamp();
+            if (s <= 0 || step >= totalSteps) {
+                clearBrakeRamp();
                 sendPtz('move', { direction: 'stop' });
                 rampRef.current.dir = null;
                 rampRef.current.curSpeed = 0;
                 setActiveBtn(null);
             } else {
-                sendPtz('move', { direction: dir, speed: s });
+                sendPtz('move', { direction: dir, speed: Math.max(1, s) });
             }
-        }, STEP_MS);
+        }, STEP_INTERVAL_MS);
     };
 
     // ========== EASE-IN / EASE-OUT for ZOOM ==========
@@ -342,49 +527,179 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                         <div style={{ flex: 1, display: 'flex', minHeight: '110px' }}>
                             <div style={{ flex: 2, display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gridTemplateRows: '1fr 1fr 1fr', gap: '4px' }}>
                                 <div />
-                                <button style={ptzStyle('up')} onMouseDown={() => handleMoveDown('up')} onMouseUp={handleMoveUp} onMouseLeave={handleMoveUp}><ChevronUp size={22} strokeWidth={2.5} /></button>
+                                <button
+                                    style={ptzStyle('up')}
+                                    onPointerDown={() => handleMoveDown('up')}
+                                    onPointerUp={handleMoveUp}
+                                    onPointerLeave={handleMoveUp}
+                                    onPointerCancel={handleMoveUp}
+                                    title="Mover Câmera para Cima"
+                                >
+                                    <ChevronUp size={22} strokeWidth={2.5} />
+                                </button>
                                 <div />
-                                <button style={ptzStyle('left')} onMouseDown={() => handleMoveDown('left')} onMouseUp={handleMoveUp} onMouseLeave={handleMoveUp}><ChevronLeft size={22} strokeWidth={2.5} /></button>
+                                <button
+                                    style={ptzStyle('left')}
+                                    onPointerDown={() => handleMoveDown('left')}
+                                    onPointerUp={handleMoveUp}
+                                    onPointerLeave={handleMoveUp}
+                                    onPointerCancel={handleMoveUp}
+                                    title="Mover Câmera para Esquerda"
+                                >
+                                    <ChevronLeft size={22} strokeWidth={2.5} />
+                                </button>
                                 {menuMode ? (
                                     <button style={ptzStyle('enter', { background: `rgba(21, 101, 192, ${Math.max(0.8, btnOpacity / 100)})` })} onClick={() => handleMenu('enter')}><span style={{ fontWeight: 'bold' }}>OK</span></button>
                                 ) : (
-                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#ffffff', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.85))' }}><Crosshair size={22} strokeWidth={2} /></div>
+                                    <div
+                                        ref={mancheContainerRef}
+                                        onPointerDown={handleManchePointerDown}
+                                        onPointerMove={handleManchePointerMove}
+                                        onPointerUp={handleManchePointerUp}
+                                        onPointerCancel={handleManchePointerUp}
+                                        style={{
+                                            ...ptzStyle('manche', {
+                                                background: isDraggingManche
+                                                    ? `rgba(33, 150, 243, ${Math.max(0.25, btnOpacity / 100)})`
+                                                    : (btnOpacity > 0 ? `rgba(255, 255, 255, ${Math.min(0.08, (btnOpacity / 100) * 0.1)})` : 'transparent'),
+                                                border: isDraggingManche
+                                                    ? '1px solid rgba(100, 181, 246, 0.9)'
+                                                    : (btnOpacity > 0 ? `1px dashed rgba(255, 255, 255, ${Math.max(0.18, (btnOpacity / 100) * 0.35)})` : '1px dashed rgba(255,255,255,0.2)'),
+                                                borderRadius: '50%',
+                                                position: 'relative',
+                                                touchAction: 'none',
+                                                userSelect: 'none',
+                                                cursor: isDraggingManche ? 'grabbing' : 'grab',
+                                                overflow: 'visible',
+                                                boxShadow: isDraggingManche
+                                                    ? '0 0 15px rgba(33, 150, 243, 0.5), inset 0 0 10px rgba(33, 150, 243, 0.2)'
+                                                    : (btnOpacity > 0 ? `0 2px 5px rgba(0,0,0,${(btnOpacity / 100) * 0.3})` : 'none')
+                                            }),
+                                        }}
+                                        title="Manche PTZ: Clique e arraste em 360° para movimentar a câmera com velocidade proporcional"
+                                    >
+                                        {/* Subtle Center Guide Dot */}
+                                        <div style={{
+                                            position: 'absolute',
+                                            width: '6px',
+                                            height: '6px',
+                                            borderRadius: '50%',
+                                            background: isDraggingManche ? 'rgba(100,181,246,0.6)' : 'rgba(255,255,255,0.3)',
+                                            pointerEvents: 'none'
+                                        }} />
+
+                                        {/* Draggable Manche Puck */}
+                                        <div style={{
+                                            transform: `translate3d(${manchePos.x}px, ${manchePos.y}px, 0)`,
+                                            transition: isDraggingManche
+                                                ? 'none'
+                                                : `transform ${Math.max(0.15, Math.min(1.0, (brakeMs / 1000) * 0.65 + 0.15))}s cubic-bezier(0.175, 0.885, 0.32, 1.275)`,
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            width: '32px',
+                                            height: '32px',
+                                            borderRadius: '50%',
+                                            background: isDraggingManche
+                                                ? '#2196f3'
+                                                : (btnOpacity > 0 ? `rgba(45,45,45,${Math.max(0.85, btnOpacity / 100)})` : 'rgba(30,30,30,0.9)'),
+                                            border: isDraggingManche ? '2px solid #ffffff' : '1px solid rgba(255,255,255,0.4)',
+                                            boxShadow: isDraggingManche
+                                                ? '0 0 14px rgba(33, 150, 243, 0.9), 0 2px 6px rgba(0,0,0,0.8)'
+                                                : '0 2px 6px rgba(0,0,0,0.6)',
+                                            color: '#ffffff',
+                                            filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.85))',
+                                            pointerEvents: 'none'
+                                        }}>
+                                            <Crosshair size={18} strokeWidth={isDraggingManche ? 2.8 : 2.2} />
+                                        </div>
+                                    </div>
                                 )}
-                                <button style={ptzStyle('right')} onMouseDown={() => handleMoveDown('right')} onMouseUp={handleMoveUp} onMouseLeave={handleMoveUp}><ChevronRight size={22} strokeWidth={2.5} /></button>
+                                <button
+                                    style={ptzStyle('right')}
+                                    onPointerDown={() => handleMoveDown('right')}
+                                    onPointerUp={handleMoveUp}
+                                    onPointerLeave={handleMoveUp}
+                                    onPointerCancel={handleMoveUp}
+                                    title="Mover Câmera para Direita"
+                                >
+                                    <ChevronRight size={22} strokeWidth={2.5} />
+                                </button>
                                 <div />
-                                <button style={ptzStyle('down')} onMouseDown={() => handleMoveDown('down')} onMouseUp={handleMoveUp} onMouseLeave={handleMoveUp}><ChevronDown size={22} strokeWidth={2.5} /></button>
+                                <button
+                                    style={ptzStyle('down')}
+                                    onPointerDown={() => handleMoveDown('down')}
+                                    onPointerUp={handleMoveUp}
+                                    onPointerLeave={handleMoveUp}
+                                    onPointerCancel={handleMoveUp}
+                                    title="Mover Câmera para Baixo"
+                                >
+                                    <ChevronDown size={22} strokeWidth={2.5} />
+                                </button>
                                 <div />
                             </div>
                             <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '0 4px', gap: '4px' }}>
-                                <button style={{ ...ptzStyle('zoom-in'), flex: 1 }} onMouseDown={() => handleZoomDown('in')} onMouseUp={handleZoomUp} onMouseLeave={handleZoomUp}><ZoomIn size={16} strokeWidth={2.5} /> In</button>
-                                <button style={{ ...ptzStyle('zoom-out'), flex: 1 }} onMouseDown={() => handleZoomDown('out')} onMouseUp={handleZoomUp} onMouseLeave={handleZoomUp}><ZoomOut size={16} strokeWidth={2.5} /> Out</button>
+                                <button
+                                    style={{ ...ptzStyle('zoom-in'), flex: 1 }}
+                                    onPointerDown={() => handleZoomDown('in')}
+                                    onPointerUp={handleZoomUp}
+                                    onPointerLeave={handleZoomUp}
+                                    onPointerCancel={handleZoomUp}
+                                    title="Zoom In (Aproximar)"
+                                >
+                                    <ZoomIn size={16} strokeWidth={2.5} /> In
+                                </button>
+                                <button
+                                    style={{ ...ptzStyle('zoom-out'), flex: 1 }}
+                                    onPointerDown={() => handleZoomDown('out')}
+                                    onPointerUp={handleZoomUp}
+                                    onPointerLeave={handleZoomUp}
+                                    onPointerCancel={handleZoomUp}
+                                    title="Zoom Out (Afastar)"
+                                >
+                                    <ZoomOut size={16} strokeWidth={2.5} /> Out
+                                </button>
                             </div>
                         </div>
 
-                        {/* Speed & Preset Speed Controls */}
+                        {/* Dynamics: Speed & Brake (Freio / Desaceleração) */}
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 6px', background: btnOpacity > 0 ? `rgba(0,0,0,${Math.min(0.6, (btnOpacity / 100) * 0.7)})` : 'transparent', borderRadius: '4px', backdropFilter: btnOpacity > 0 ? 'blur(3px)' : 'none' }}>
-                                <span style={{ fontSize: '9px', color: '#ccc', width: '32px', fontWeight: 'bold', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }}>🏃 {speed}</span>
+                                <span style={{ fontSize: '9px', color: '#ccc', width: '30px', fontWeight: 'bold', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }}>🏃 {speed}</span>
                                 <input type="range" min="1" max="24" step="1" title={`Velocidade Movimento: ${speed}`} value={speed} onChange={e => setSpeed(parseInt(e.target.value))} style={{ flex: 1, height: '3px', accentColor: '#2196f3', cursor: 'pointer' }} />
                             </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 6px', background: btnOpacity > 0 ? `rgba(0,0,0,${Math.min(0.6, (btnOpacity / 100) * 0.7)})` : 'transparent', borderRadius: '4px', backdropFilter: btnOpacity > 0 ? 'blur(3px)' : 'none' }}>
-                                <Clock size={10} style={{ color: '#ff9800', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }} />
-                                <span style={{ fontSize: '9px', color: '#ff9800', width: '18px', fontWeight: 'bold', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }}>{presetSpeed}</span>
-                                <input type="range" min="1" max="24" step="1" title={`Velocidade Preset: ${presetSpeed}`} value={presetSpeed} onChange={e => setPresetSpeed(parseInt(e.target.value))} style={{ flex: 1, height: '3px', accentColor: '#ff9800', cursor: 'pointer' }} />
+                                <Disc size={10} style={{ color: '#00e5ff', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }} />
+                                <span style={{ fontSize: '9px', color: '#00e5ff', width: '30px', fontWeight: 'bold', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }}>{(brakeMs / 1000).toFixed(1)}s</span>
+                                <input type="range" min="0" max="3000" step="100" title={`Freio / Desaceleração: ${(brakeMs / 1000).toFixed(1)}s (0s = parada seca, 3s = ultra suave)`} value={brakeMs} onChange={e => setBrakeMs(parseInt(e.target.value))} style={{ flex: 1, height: '3px', accentColor: '#00e5ff', cursor: 'pointer' }} />
                             </div>
                         </div>
 
-                        {/* Quick Adjustments: Button Opacity & Preview Brightness */}
+                        {/* Presets Speed & Button Opacity */}
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 6px', background: btnOpacity > 0 ? `rgba(0,0,0,${Math.min(0.6, (btnOpacity / 100) * 0.7)})` : 'transparent', borderRadius: '4px', backdropFilter: btnOpacity > 0 ? 'blur(3px)' : 'none' }}>
+                                <Clock size={10} style={{ color: '#ff9800', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }} />
+                                <span style={{ fontSize: '9px', color: '#ff9800', width: '20px', fontWeight: 'bold', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }}>{presetSpeed}</span>
+                                <input type="range" min="1" max="24" step="1" title={`Velocidade Preset: ${presetSpeed}`} value={presetSpeed} onChange={e => setPresetSpeed(parseInt(e.target.value))} style={{ flex: 1, height: '3px', accentColor: '#ff9800', cursor: 'pointer' }} />
+                            </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 6px', background: btnOpacity > 0 ? `rgba(0,0,0,${Math.min(0.6, (btnOpacity / 100) * 0.7)})` : 'transparent', borderRadius: '4px', backdropFilter: btnOpacity > 0 ? 'blur(3px)' : 'none' }}>
                                 <Layers size={10} style={{ color: '#64b5f6', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }} />
                                 <span style={{ fontSize: '9px', color: '#64b5f6', width: '30px', fontWeight: 'bold', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }}>{btnOpacity}%</span>
                                 <input type="range" min="0" max="100" step="5" title={`Opacidade dos Botões: ${btnOpacity}% (0% = apenas ícones)`} value={btnOpacity} onChange={e => setBtnOpacity(parseInt(e.target.value))} style={{ flex: 1, height: '3px', accentColor: '#64b5f6', cursor: 'pointer' }} />
                             </div>
+                        </div>
+
+                        {/* Preview Quick Adjustments */}
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 6px', background: btnOpacity > 0 ? `rgba(0,0,0,${Math.min(0.6, (btnOpacity / 100) * 0.7)})` : 'transparent', borderRadius: '4px', backdropFilter: btnOpacity > 0 ? 'blur(3px)' : 'none' }}>
                                 <Sun size={10} style={{ color: '#ffca28', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }} />
                                 <span style={{ fontSize: '9px', color: '#ffca28', width: '30px', fontWeight: 'bold', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }}>{previewBrightness}%</span>
                                 <input type="range" min="30" max="200" step="5" title={`Claridade do Preview: ${previewBrightness}%`} value={previewBrightness} onChange={e => setPreviewBrightness(parseInt(e.target.value))} style={{ flex: 1, height: '3px', accentColor: '#ffca28', cursor: 'pointer' }} />
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 6px', background: btnOpacity > 0 ? `rgba(0,0,0,${Math.min(0.6, (btnOpacity / 100) * 0.7)})` : 'transparent', borderRadius: '4px', backdropFilter: btnOpacity > 0 ? 'blur(3px)' : 'none' }}>
+                                <Eye size={10} style={{ color: '#4caf50', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }} />
+                                <span style={{ fontSize: '9px', color: '#4caf50', width: '30px', fontWeight: 'bold', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }}>{previewOpacity}%</span>
+                                <input type="range" min="10" max="100" step="5" title={`Opacidade do Vídeo: ${previewOpacity}%`} value={previewOpacity} onChange={e => setPreviewOpacity(parseInt(e.target.value))} style={{ flex: 1, height: '3px', accentColor: '#4caf50', cursor: 'pointer' }} />
                             </div>
                         </div>
 
@@ -506,6 +821,34 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                                 <OptionBtn label="100%" onClick={() => setBtnOpacity(100)} tooltip="Totalmente Opaco" />
                             </div>
                             <span style={{ fontSize: '9px', color: '#888', fontStyle: 'italic' }}>* Em 0%, fundos, bordas e desfoques chegam a zero, mantendo apenas os line icons 100% visíveis sobre o vídeo.</span>
+                        </div>
+                    </ControlGroup>
+
+                    <ControlGroup label="FREIO & DESACELERAÇÃO DO MANCHE (SUAVIDADE AO SOLTAR)" icon={<Disc size={12} />}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px' }}>
+                                <span style={{ color: '#bbb' }}>Tempo de Freio (Rampa de Desaceleração):</span>
+                                <span style={{ color: '#00e5ff', fontWeight: 'bold' }}>{(brakeMs / 1000).toFixed(1)}s ({brakeMs === 0 ? 'Parada Seca' : brakeMs >= 2000 ? 'Ultra Suave' : brakeMs >= 1000 ? 'Suave' : 'Rápido'})</span>
+                            </div>
+                            <input
+                                type="range"
+                                min="0"
+                                max="3000"
+                                step="100"
+                                value={brakeMs}
+                                onChange={e => setBrakeMs(parseInt(e.target.value))}
+                                style={{ width: '100%', height: '5px', accentColor: '#00e5ff', cursor: 'pointer' }}
+                            />
+                            <div className="ccu-row" style={{ marginTop: '2px' }}>
+                                <OptionBtn label="0s (Seco)" onClick={() => setBrakeMs(0)} tooltip="Parada instantânea sem freio" />
+                                <OptionBtn label="0.4s (Rápido)" onClick={() => setBrakeMs(400)} tooltip="Desaceleração curta e ágil" />
+                                <OptionBtn label="0.8s (Padrão)" onClick={() => setBrakeMs(800)} tooltip="Padrão equilibrado" />
+                                <OptionBtn label="1.5s (Suave)" onClick={() => setBrakeMs(1500)} tooltip="Desaceleração suave para transmissões" />
+                                <OptionBtn label="2.5s (Cinemático)" onClick={() => setBrakeMs(2500)} tooltip="Rampa ultra suave para movimentos fluidos de câmera" />
+                            </div>
+                            <span style={{ fontSize: '9px', color: '#888', fontStyle: 'italic' }}>
+                                * Controla a rampa de desaceleração suave ao soltar o manche ou os botões. Em 0s, a câmera para no mesmo instante. Com valores maiores, a velocidade reduz progressivamente até o repouso total de forma cinematográfica.
+                            </span>
                         </div>
                     </ControlGroup>
 

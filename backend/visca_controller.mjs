@@ -118,24 +118,41 @@ export function sendVisca(commandType, params = {}) {
     if (!client) initSocket();
 
     let payload = null;
-    let { speed, direction, id, action, mode, ip } = params;
+    let { speed, direction, panSpeed, tiltSpeed, panDir, tiltDir, id, action, mode, ip } = params;
     const cameraIp = getCameraIp(ip);
 
-    // Defaults
-    if (!speed) speed = 0x0C; // mid speed
-
-    // Map Speed 1-24
-    const pSpeed = Math.max(1, Math.min(0x18, (speed || 5) * 2));
-    const zSpeed = Math.max(0, Math.min(7, speed || 3));
+    // Defaults & speed mapping (VISCA Pan: 1..24, Tilt: 1..20, Zoom: 0..7)
+    const baseSpeed = speed !== undefined ? Math.max(1, Math.min(24, speed)) : 12;
+    const baseTiltSpeed = speed !== undefined ? Math.max(1, Math.min(20, speed)) : 10;
+    const pSpeed = panSpeed !== undefined ? Math.max(1, Math.min(24, panSpeed)) : baseSpeed;
+    const tSpeed = tiltSpeed !== undefined ? Math.max(1, Math.min(20, tiltSpeed)) : baseTiltSpeed;
+    const zSpeed = Math.max(0, Math.min(7, speed !== undefined ? (speed > 7 ? Math.round(speed / 3.5) : speed) : 3));
 
     switch (commandType) {
         // PTZ
         case 'move':
-            if (direction === 'stop') payload = VISCA.PanTiltStop();
-            else if (direction === 'up') payload = VISCA.PanTilt(pSpeed, pSpeed, 0x03, 0x01);
-            else if (direction === 'down') payload = VISCA.PanTilt(pSpeed, pSpeed, 0x03, 0x02);
-            else if (direction === 'left') payload = VISCA.PanTilt(pSpeed, pSpeed, 0x01, 0x03);
-            else if (direction === 'right') payload = VISCA.PanTilt(pSpeed, pSpeed, 0x02, 0x03);
+            if (panDir !== undefined && tiltDir !== undefined) {
+                // Direct panDir & tiltDir passed (0x01=Left/Up, 0x02=Right/Down, 0x03=Stop)
+                payload = VISCA.PanTilt(pSpeed, tSpeed, panDir, tiltDir);
+            } else if (direction === 'stop') {
+                payload = VISCA.PanTiltStop();
+            } else if (direction === 'up') {
+                payload = VISCA.PanTilt(pSpeed, tSpeed, 0x03, 0x01);
+            } else if (direction === 'down') {
+                payload = VISCA.PanTilt(pSpeed, tSpeed, 0x03, 0x02);
+            } else if (direction === 'left') {
+                payload = VISCA.PanTilt(pSpeed, tSpeed, 0x01, 0x03);
+            } else if (direction === 'right') {
+                payload = VISCA.PanTilt(pSpeed, tSpeed, 0x02, 0x03);
+            } else if (direction === 'upleft' || direction === 'up-left') {
+                payload = VISCA.PanTilt(pSpeed, tSpeed, 0x01, 0x01);
+            } else if (direction === 'upright' || direction === 'up-right') {
+                payload = VISCA.PanTilt(pSpeed, tSpeed, 0x02, 0x01);
+            } else if (direction === 'downleft' || direction === 'down-left') {
+                payload = VISCA.PanTilt(pSpeed, tSpeed, 0x01, 0x02);
+            } else if (direction === 'downright' || direction === 'down-right') {
+                payload = VISCA.PanTilt(pSpeed, tSpeed, 0x02, 0x02);
+            }
             break;
 
         case 'zoom':
