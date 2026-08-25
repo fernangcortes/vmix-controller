@@ -12,6 +12,7 @@ interface SidebarProps {
     onClearAllNodes: () => void;
     onClearWidgetNodes: (id: string) => void;
     onReorderTimelineStep: (timelineId: string, fromIndex: number, toIndex: number) => void;
+    onAction?: (func: string, params?: any) => void;
     showDebugPanel: boolean;
     onToggleDebugPanel: () => void;
     debugLogs: { type: string; message: string; timestamp: string }[];
@@ -28,6 +29,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     onClearAllNodes,
     onClearWidgetNodes,
     onReorderTimelineStep,
+    onAction,
     showDebugPanel,
     onToggleDebugPanel,
     debugLogs,
@@ -219,7 +221,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                                                     onClick={(e) => {
                                                         e.stopPropagation();
                                                         // We'll call onAction with a special command
-                                                        onAction('PlayTimeline', { timelineId: tl.i });
+                                                        onAction?.('PlayTimeline', { timelineId: tl.i });
                                                     }}
                                                 >
                                                     PLAY

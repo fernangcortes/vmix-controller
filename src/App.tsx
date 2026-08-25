@@ -1,4 +1,4 @@
-import { useState, useEffect, Component } from 'react'
+import { useState, useEffect, useRef, Component } from 'react'
 import { Rnd } from 'react-rnd'
 import './grid-layout.css'
 import { VmixController, VmixInput } from './lib/vmix'
@@ -327,7 +327,44 @@ function AppContent() {
     }
   };
 
+  // Step Scaling for Keyboard Shortcuts and Toolbar Buttons
+  const scaleSelectedWidgets = (scaleMultiplier: number) => {
+    if (selectedWidgetIds.length === 0) return;
 
+    if (selectedWidgetIds.length === 1) {
+      const targetId = selectedWidgetIds[0];
+      const target = widgets.find(w => w.i === targetId);
+      if (!target) return;
+
+      const newW = Math.max(20, Math.round(target.w * scaleMultiplier));
+      const newH = Math.max(20, Math.round(target.h * scaleMultiplier));
+      logUserAction('SCALE_WIDGET_SINGLE', { id: targetId, scaleMultiplier, newW, newH });
+      const updated = widgets.map(w => w.i === targetId ? { ...w, w: newW, h: newH } : w);
+      saveLayout(updated);
+      return;
+    }
+
+    // Multiple widgets: Scale proportionally keeping relative positions, gaps, and order
+    const selected = widgets.filter(w => selectedWidgetIds.includes(w.i));
+    if (selected.length === 0) return;
+
+    const minX = Math.min(...selected.map(w => w.x));
+    const minY = Math.min(...selected.map(w => w.y));
+
+    const updated = widgets.map(w => {
+      if (!selectedWidgetIds.includes(w.i)) return w;
+
+      const newX = Math.round(minX + (w.x - minX) * scaleMultiplier);
+      const newY = Math.round(minY + (w.y - minY) * scaleMultiplier);
+      const newW = Math.max(20, Math.round(w.w * scaleMultiplier));
+      const newH = Math.max(20, Math.round(w.h * scaleMultiplier));
+
+      return { ...w, x: newX, y: newY, w: newW, h: newH };
+    });
+
+    logUserAction('SCALE_WIDGETS_MULTI', { count: selectedWidgetIds.length, scaleMultiplier });
+    saveLayout(updated);
+  };
 
   // --- Effects ---
 
@@ -335,6 +372,9 @@ function AppContent() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Shift') setIsShiftDown(true);
       if (e.key === 'Control') setIsCtrlDown(true);
+
+      const activeTag = document.activeElement?.tagName.toLowerCase();
+      const isInput = activeTag === 'input' || activeTag === 'textarea';
 
       // Undo: Ctrl+Z
       if (e.ctrlKey && e.key === 'z' && !e.shiftKey) {
@@ -347,20 +387,25 @@ function AppContent() {
         redo();
       }
 
+      // Keyboard Shortcuts to Increase / Decrease selected widget(s)
+      // '+' or '=' or ']' or NumpadAdd -> Increase (1.1x)
+      // '-' or '_' or '[' or NumpadSubtract -> Decrease (0.9x)
+      if (!isInput && selectedWidgetIds.length > 0) {
+        if (e.key === '+' || e.key === '=' || e.key === ']' || e.code === 'NumpadAdd') {
+          e.preventDefault();
+          scaleSelectedWidgets(1.1);
+        } else if (e.key === '-' || e.key === '_' || e.key === '[' || e.code === 'NumpadSubtract') {
+          e.preventDefault();
+          scaleSelectedWidgets(0.9);
+        }
+      }
+
       // Delete selected
       if (e.key === 'Delete') {
-        const activeTag = document.activeElement?.tagName.toLowerCase();
-        if (activeTag !== 'input' && activeTag !== 'textarea') {
+        if (!isInput) {
           if (selectedWidgetIds.length > 0) {
             if (confirm(`Delete ${selectedWidgetIds.length} widgets?`)) {
               const newWidgets = widgets.filter(w => !selectedWidgetIds.includes(w.i));
-              // Check local ref or rely on state closure? 
-              // 'widgets' here is closed over. It might be stale if Effect deps aren't perfect.
-              // But we'll fix deps below.
-              // Ideally we call removeWidget helper, but helper is defined below.
-              // We need to move helper UP or use functional update.
-              // Let's rely on functional update via saveLayout called from here? 
-              // App structure is getting messy. Let's trust 'widgets' dep.
               logUserAction('REMOVE_WIDGET_BULK', { ids: selectedWidgetIds });
               saveLayout(newWidgets);
               setSelectedWidgetIds([]);
@@ -933,6 +978,160 @@ function AppContent() {
     saveLayout(newWidgets);
   };
 
+  // Resizing Snapshot Ref for Multi-Selection Proportional Scaling
+  const resizingSnapshotRef = useRef<{
+    widgets: Widget[];
+    activeId: string;
+    selectedIds: string[];
+    boundingBox: { minX: number; maxX: number; minY: number; maxY: number };
+  } | null>(null);
+
+  const handleResizeStart = (widgetId: string) => {
+    const isMulti = selectedWidgetIds.includes(widgetId) && selectedWidgetIds.length > 1;
+    const targetIds = isMulti ? selectedWidgetIds : [widgetId];
+    const selected = widgets.filter(w => targetIds.includes(w.i));
+
+    if (selected.length === 0) return;
+
+    const minX = Math.min(...selected.map(w => w.x));
+    const maxX = Math.max(...selected.map(w => w.x + w.w));
+    const minY = Math.min(...selected.map(w => w.y));
+    const maxY = Math.max(...selected.map(w => w.y + w.h));
+
+    resizingSnapshotRef.current = {
+      widgets: JSON.parse(JSON.stringify(widgets)),
+      activeId: widgetId,
+      selectedIds: targetIds,
+      boundingBox: { minX, maxX, minY, maxY }
+    };
+  };
+
+  const handleResize = (widgetId: string, direction: string, ref: HTMLElement, delta: { width: number; height: number }, position: { x: number; y: number }) => {
+    if (!resizingSnapshotRef.current || resizingSnapshotRef.current.activeId !== widgetId) {
+      handleResizeStart(widgetId);
+    }
+    const snapshot = resizingSnapshotRef.current;
+    if (!snapshot) return;
+
+    const isMulti = snapshot.selectedIds.length > 1;
+    if (!isMulti) return; // Single widget is handled natively by react-rnd DOM
+
+    const initActive = snapshot.widgets.find(w => w.i === widgetId);
+    if (!initActive) return;
+
+    const hasLeft = direction.toLowerCase().includes('left');
+    const hasRight = direction.toLowerCase().includes('right');
+    const hasTop = direction.toLowerCase().includes('top');
+    const hasBottom = direction.toLowerCase().includes('bottom');
+
+    const scaleX = (hasLeft || hasRight) && initActive.w > 0 
+      ? Math.max(0.1, (initActive.w + delta.width) / initActive.w) 
+      : 1;
+    const scaleY = (hasTop || hasBottom) && initActive.h > 0 
+      ? Math.max(0.1, (initActive.h + delta.height) / initActive.h) 
+      : 1;
+
+    const { minX, maxX, minY, maxY } = snapshot.boundingBox;
+
+    const updated = snapshot.widgets.map(w => {
+      if (!snapshot.selectedIds.includes(w.i)) return w;
+
+      let newX = w.x;
+      let newW = w.w;
+      if (hasRight) {
+        newX = Math.round(minX + (w.x - minX) * scaleX);
+        newW = Math.max(20, Math.round(w.w * scaleX));
+      } else if (hasLeft) {
+        newW = Math.max(20, Math.round(w.w * scaleX));
+        newX = Math.round(maxX - (maxX - w.x) * scaleX);
+      }
+
+      let newY = w.y;
+      let newH = w.h;
+      if (hasBottom) {
+        newY = Math.round(minY + (w.y - minY) * scaleY);
+        newH = Math.max(20, Math.round(w.h * scaleY));
+      } else if (hasTop) {
+        newH = Math.max(20, Math.round(w.h * scaleY));
+        newY = Math.round(maxY - (maxY - w.y) * scaleY);
+      }
+
+      // For the active widget being dragged by the mouse, keep its React prop base size
+      // constant during the drag so re-resizable does not enter a feedback loop!
+      if (w.i === widgetId) {
+        return { ...w, x: initActive.x, y: initActive.y, w: initActive.w, h: initActive.h };
+      }
+
+      return { ...w, x: newX, y: newY, w: newW, h: newH };
+    });
+
+    setWidgets(updated);
+  };
+
+  const handleResizeStop = (widgetId: string, direction: string, ref: HTMLElement, delta: { width: number; height: number }, position: { x: number; y: number }) => {
+    const snapshot = resizingSnapshotRef.current;
+    const isMulti = snapshot ? snapshot.selectedIds.length > 1 : (selectedWidgetIds.includes(widgetId) && selectedWidgetIds.length > 1);
+
+    if (isMulti && snapshot) {
+      const initActive = snapshot.widgets.find(w => w.i === widgetId);
+      if (initActive) {
+        const hasLeft = direction.toLowerCase().includes('left');
+        const hasRight = direction.toLowerCase().includes('right');
+        const hasTop = direction.toLowerCase().includes('top');
+        const hasBottom = direction.toLowerCase().includes('bottom');
+
+        const scaleX = (hasLeft || hasRight) && initActive.w > 0 
+          ? Math.max(0.1, (initActive.w + delta.width) / initActive.w) 
+          : 1;
+        const scaleY = (hasTop || hasBottom) && initActive.h > 0 
+          ? Math.max(0.1, (initActive.h + delta.height) / initActive.h) 
+          : 1;
+
+        const { minX, maxX, minY, maxY } = snapshot.boundingBox;
+
+        const updated = snapshot.widgets.map(w => {
+          if (!snapshot.selectedIds.includes(w.i)) return w;
+
+          let newX = w.x;
+          let newW = w.w;
+          if (hasRight) {
+            newX = Math.round(minX + (w.x - minX) * scaleX);
+            newW = Math.max(20, Math.round(w.w * scaleX));
+          } else if (hasLeft) {
+            newW = Math.max(20, Math.round(w.w * scaleX));
+            newX = Math.round(maxX - (maxX - w.x) * scaleX);
+          }
+
+          let newY = w.y;
+          let newH = w.h;
+          if (hasBottom) {
+            newY = Math.round(minY + (w.y - minY) * scaleY);
+            newH = Math.max(20, Math.round(w.h * scaleY));
+          } else if (hasTop) {
+            newH = Math.max(20, Math.round(w.h * scaleY));
+            newY = Math.round(maxY - (maxY - w.y) * scaleY);
+          }
+
+          return { ...w, x: newX, y: newY, w: newW, h: newH };
+        });
+
+        logUserAction('RESIZE_WIDGET_MULTI', { count: snapshot.selectedIds.length, scaleX, scaleY, direction });
+        saveLayout(updated);
+      }
+    } else {
+      const finalW = parseInt(ref.style.width) || ref.offsetWidth;
+      const finalH = parseInt(ref.style.height) || ref.offsetHeight;
+      logUserAction('RESIZE_WIDGET', { id: widgetId, w: finalW, h: finalH, direction });
+      updateWidget(widgetId, {
+        w: finalW,
+        h: finalH,
+        ...position,
+      });
+    }
+
+    resizingSnapshotRef.current = null;
+  };
+
   const addWidget = (type: WidgetType) => {
     const id = Date.now().toString();
     const grid = 20;
@@ -1248,7 +1447,13 @@ function AppContent() {
             <button className="tool-btn" onClick={handleExport}>Save</button>
             <button className="tool-btn" onClick={handleImport}>Load</button>
 
-            <div style={{ width: '1px', height: '20px', background: '#444', margin: '0 10px' }} />
+            {/* Scale Tools for selection */}
+            {selectedWidgetIds.length > 0 && (
+              <>
+                <button className="tool-btn" title="Aumentar selecionado(s) (+ ou ])" onClick={() => scaleSelectedWidgets(1.1)}>🔍+</button>
+                <button className="tool-btn" title="Diminuir selecionado(s) (- ou [)" onClick={() => scaleSelectedWidgets(0.9)}>🔍−</button>
+              </>
+            )}
 
             {/* Alignment Tools */}
             {selectedWidgetIds.length > 1 && (
@@ -1396,6 +1601,7 @@ function AppContent() {
         onClearAllNodes={clearAllNodes}
         onClearWidgetNodes={clearWidgetNodes}
         onReorderTimelineStep={reorderTimelineStep}
+        onAction={handleAction}
         showDebugPanel={showDebugPanel}
         onToggleDebugPanel={() => setShowDebugPanel(!showDebugPanel)}
         debugLogs={debugLogs}
@@ -1411,6 +1617,7 @@ function AppContent() {
         onClearAllNodes={clearAllNodes}
         onClearWidgetNodes={clearWidgetNodes}
         onReorderTimelineStep={reorderTimelineStep}
+        onAction={handleAction}
         showDebugPanel={showDebugPanel}
         onToggleDebugPanel={() => setShowDebugPanel(!showDebugPanel)}
         debugLogs={debugLogs}
@@ -1518,25 +1725,14 @@ function AppContent() {
                   return next;
                 });
               }}
-              onResizeStop={(_e, direction, ref, _delta, position) => {
-                const dw = parseInt(ref.style.width) - w.w;
-                const dh = parseInt(ref.style.height) - w.h;
-                logUserAction('RESIZE_WIDGET', { id: w.i, dw, dh, direction });
-                if (isSelected && selectedWidgetIds.length > 1) {
-                  const updated = widgets.map(widget => {
-                    if (selectedWidgetIds.includes(widget.i)) {
-                      return { ...widget, w: widget.w + dw, h: widget.h + dh };
-                    }
-                    return widget;
-                  });
-                  saveLayout(updated);
-                } else {
-                  updateWidget(w.i, {
-                    w: parseInt(ref.style.width),
-                    h: parseInt(ref.style.height),
-                    ...position,
-                  });
-                }
+              onResizeStart={(_e, _direction, _ref) => {
+                handleResizeStart(w.i);
+              }}
+              onResize={(_e, direction, ref, delta, position) => {
+                handleResize(w.i, direction, ref, delta, position);
+              }}
+              onResizeStop={(_e, direction, ref, delta, position) => {
+                handleResizeStop(w.i, direction, ref, delta, position);
               }}
               minWidth={20}
               minHeight={20}

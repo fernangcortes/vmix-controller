@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Save, Menu, Activity, Crosshair, Sun, Eye, Settings, Aperture, Video, Clock } from 'lucide-react';
+import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Save, Menu, Activity, Crosshair, Sun, Eye, EyeOff, Settings, Aperture, Video, Clock, Layers, Sliders, RefreshCw } from 'lucide-react';
 
 declare const Wfs: any; // Loaded globally from /wfs.js
 
@@ -26,6 +26,28 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
     const [connected, setConnected] = useState(true);
     const [activeBtn, setActiveBtn] = useState<string | null>(null);
 
+    // Opacity & Preview Adjustments (Default button opacity 50%, full opaque icons, can reach 0%)
+    const [btnOpacity, setBtnOpacity] = useState<number>(() => {
+        const saved = localStorage.getItem(`ptz_btn_opacity_${id}`);
+        return saved !== null ? parseInt(saved, 10) : 50;
+    });
+    const [showIcons, setShowIcons] = useState<boolean>(() => {
+        const saved = localStorage.getItem(`ptz_show_icons_${id}`);
+        return saved !== null ? saved === 'true' : true;
+    });
+    const [previewBrightness, setPreviewBrightness] = useState<number>(() => {
+        const saved = localStorage.getItem(`ptz_preview_brightness_${id}`);
+        return saved !== null ? parseInt(saved, 10) : 100;
+    });
+    const [previewOpacity, setPreviewOpacity] = useState<number>(() => {
+        const saved = localStorage.getItem(`ptz_preview_opacity_${id}`);
+        return saved !== null ? parseInt(saved, 10) : 100;
+    });
+    const [previewContrast, setPreviewContrast] = useState<number>(() => {
+        const saved = localStorage.getItem(`ptz_preview_contrast_${id}`);
+        return saved !== null ? parseInt(saved, 10) : 100;
+    });
+
     const backendUrl = getBackendUrl();
     const videoRef = useRef<HTMLVideoElement>(null);
     const wfsRef = useRef<any>(null);
@@ -49,6 +71,26 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
     useEffect(() => {
         if (videoFit) localStorage.setItem(`ptz_video_fit_${id}`, videoFit);
     }, [videoFit, id]);
+
+    useEffect(() => {
+        localStorage.setItem(`ptz_btn_opacity_${id}`, String(btnOpacity));
+    }, [btnOpacity, id]);
+
+    useEffect(() => {
+        localStorage.setItem(`ptz_show_icons_${id}`, String(showIcons));
+    }, [showIcons, id]);
+
+    useEffect(() => {
+        localStorage.setItem(`ptz_preview_brightness_${id}`, String(previewBrightness));
+    }, [previewBrightness, id]);
+
+    useEffect(() => {
+        localStorage.setItem(`ptz_preview_opacity_${id}`, String(previewOpacity));
+    }, [previewOpacity, id]);
+
+    useEffect(() => {
+        localStorage.setItem(`ptz_preview_contrast_${id}`, String(previewContrast));
+    }, [previewContrast, id]);
 
     // Preview: WebSocket H.264 (default) or vMix snapshot (if key set)
     useEffect(() => {
@@ -211,16 +253,33 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
     const handleWB = (mode: string, action?: string) => sendPtz('wb', { mode, action });
     const handleReset = () => { if (confirm("Resetar conexão VISCA?")) sendPtz('reset'); };
 
-    const ptzStyle = (btnId: string, base: any = {}): React.CSSProperties => ({
-        ...base,
-        background: activeBtn === btnId ? '#2196f3' : (base.background || '#2a2a2a'),
-        color: activeBtn === btnId ? '#fff' : '#eee',
-        border: activeBtn === btnId ? '1px solid #64b5f6' : '1px solid #333',
-        borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
-        boxShadow: activeBtn === btnId ? '0 0 14px rgba(33,150,243,0.6)' : '0 2px 4px rgba(0,0,0,0.2)',
-        transition: 'background 0.15s ease, box-shadow 0.3s ease, transform 0.15s ease',
-        transform: activeBtn === btnId ? 'scale(0.95)' : 'scale(1)',
-    });
+    const ptzStyle = (btnId: string, base: any = {}): React.CSSProperties => {
+        const alpha = btnOpacity / 100;
+        const isActive = activeBtn === btnId;
+        const blurAmount = Math.min(4, Math.round(alpha * 4));
+        return {
+            ...base,
+            background: isActive
+                ? `rgba(33, 150, 243, ${Math.max(0.8, alpha)})`
+                : (base.background ? base.background : (alpha > 0 ? `rgba(36, 36, 36, ${alpha})` : 'transparent')),
+            color: '#ffffff',
+            border: isActive
+                ? '1px solid rgba(100, 181, 246, 0.9)'
+                : (alpha > 0 ? `1px solid rgba(255, 255, 255, ${alpha * 0.25 + 0.12})` : '1px solid transparent'),
+            borderRadius: '6px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+            backdropFilter: blurAmount > 0 ? `blur(${blurAmount}px)` : 'none',
+            boxShadow: isActive
+                ? '0 0 14px rgba(33, 150, 243, 0.7)'
+                : (alpha > 0 ? `0 2px 5px rgba(0, 0, 0, ${alpha * 0.4})` : 'none'),
+            filter: 'drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85))',
+            transition: 'background 0.15s ease, box-shadow 0.3s ease, transform 0.15s ease, border-color 0.15s ease, opacity 0.3s ease',
+            transform: isActive ? 'scale(0.95)' : 'scale(1)',
+        };
+    };
 
     return (
         <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', background: '#111', color: '#fff', position: 'relative', overflow: 'hidden' }}>
@@ -229,23 +288,41 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                 <video ref={videoRef} autoPlay muted playsInline
                     style={{
                         position: 'absolute', top: 0, left: 0, width: '100%', height: '100%',
-                        objectFit: videoFit as any, opacity: 0.45, zIndex: 0
+                        objectFit: videoFit as any,
+                        opacity: previewOpacity / 100,
+                        filter: `brightness(${previewBrightness}%) contrast(${previewContrast}%)`,
+                        zIndex: 0,
+                        pointerEvents: 'none'
                     }}
                 />
             )}
             {/* vMix Snapshot Preview */}
-            {imageUrl && <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundImage: `url(${imageUrl})`, backgroundSize: 'cover', backgroundPosition: 'center', opacity: 0.25, zIndex: 0 }} />}
+            {imageUrl && (
+                <div style={{
+                    position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+                    backgroundImage: `url(${imageUrl})`,
+                    backgroundSize: 'cover',
+                    backgroundPosition: 'center',
+                    opacity: previewOpacity / 100,
+                    filter: `brightness(${previewBrightness}%) contrast(${previewContrast}%)`,
+                    zIndex: 0,
+                    pointerEvents: 'none'
+                }} />
+            )}
 
             {/* Top Bar */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', padding: '4px', background: 'rgba(0,0,0,0.6)', zIndex: 5, borderBottom: '1px solid #333' }}>
-                <div style={{ fontSize: '10px', display: 'flex', alignItems: 'center', gap: '4px', color: connected ? '#4caf50' : '#f44336' }}>
-                    <Activity size={10} /> {connected ? 'ONLINE' : 'OFFLINE'}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '4px 8px', background: `rgba(10,10,10,${Math.min(0.75, (btnOpacity / 100) * 0.8 + 0.2)})`, backdropFilter: btnOpacity > 0 ? 'blur(4px)' : 'none', zIndex: 5, borderBottom: '1px solid rgba(255,255,255,0.1)' }}>
+                <div style={{ fontSize: '10px', display: 'flex', alignItems: 'center', gap: '4px', color: connected ? '#4caf50' : '#f44336', fontWeight: 'bold' }}>
+                    <Activity size={11} /> {connected ? 'ONLINE' : 'OFFLINE'}
                 </div>
-                <button onClick={handleReset} style={{ background: '#d32f2f', border: 'none', color: '#fff', fontSize: '9px', padding: '2px 6px', borderRadius: '3px', cursor: 'pointer', opacity: 0.8 }} title="Fix frozen connection">RESET VISCA</button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <AnimatedEye open={showIcons} onClick={() => setShowIcons(!showIcons)} />
+                    <button onClick={handleReset} style={{ background: '#d32f2f', border: 'none', color: '#fff', fontSize: '9px', padding: '2px 6px', borderRadius: '3px', cursor: 'pointer', opacity: 0.9, fontWeight: 'bold' }} title="Fix frozen connection">RESET VISCA</button>
+                </div>
             </div>
 
             {/* Tabs */}
-            <div style={{ display: 'flex', borderBottom: '1px solid #333', background: '#1a1a1a', zIndex: 5 }}>
+            <div style={{ display: 'flex', borderBottom: '1px solid rgba(255,255,255,0.1)', background: `rgba(20,20,20,${Math.min(0.85, (btnOpacity / 100) * 0.9 + 0.1)})`, backdropFilter: btnOpacity > 0 ? 'blur(4px)' : 'none', zIndex: 5 }}>
                 <TabButton active={activeTab === 'move'} onClick={() => setActiveTab('move')} icon={<Crosshair size={16} />} label="PTZ" />
                 <TabButton active={activeTab === 'image'} onClick={() => setActiveTab('image')} icon={<Aperture size={16} />} label="IMG" />
                 <TabButton active={activeTab === 'settings'} onClick={() => setActiveTab('settings')} icon={<Settings size={16} />} label="CFG" />
@@ -253,51 +330,114 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
 
             {/* === MOVE TAB === */}
             {activeTab === 'move' && (
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '5px', zIndex: 1, gap: '5px' }}>
-                    <div style={{ flex: 1, display: 'flex' }}>
-                        <div style={{ flex: 2, display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gridTemplateRows: '1fr 1fr 1fr', gap: '5px' }}>
-                            <div />
-                            <button style={ptzStyle('up')} onMouseDown={() => handleMoveDown('up')} onMouseUp={handleMoveUp} onMouseLeave={handleMoveUp}><ChevronUp /></button>
-                            <div />
-                            <button style={ptzStyle('left')} onMouseDown={() => handleMoveDown('left')} onMouseUp={handleMoveUp} onMouseLeave={handleMoveUp}><ChevronLeft /></button>
-                            {menuMode ? (
-                                <button style={ptzStyle('enter', { background: '#1565c0' })} onClick={() => handleMenu('enter')}>OK</button>
-                            ) : (
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#333' }}><Crosshair size={24} /></div>
-                            )}
-                            <button style={ptzStyle('right')} onMouseDown={() => handleMoveDown('right')} onMouseUp={handleMoveUp} onMouseLeave={handleMoveUp}><ChevronRight /></button>
-                            <div />
-                            <button style={ptzStyle('down')} onMouseDown={() => handleMoveDown('down')} onMouseUp={handleMoveUp} onMouseLeave={handleMoveUp}><ChevronDown /></button>
-                            <div />
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '5px', zIndex: 1, gap: '5px', overflowY: 'auto', position: 'relative' }}>
+                    {/* Controls Container with smooth show/hide transitions for line icons */}
+                    <div style={{
+                        flex: 1, display: 'flex', flexDirection: 'column', gap: '5px',
+                        opacity: showIcons ? 1 : 0,
+                        pointerEvents: showIcons ? 'auto' : 'none',
+                        transform: showIcons ? 'scale(1)' : 'scale(0.97)',
+                        transition: 'opacity 0.25s ease, transform 0.25s ease'
+                    }}>
+                        <div style={{ flex: 1, display: 'flex', minHeight: '110px' }}>
+                            <div style={{ flex: 2, display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gridTemplateRows: '1fr 1fr 1fr', gap: '4px' }}>
+                                <div />
+                                <button style={ptzStyle('up')} onMouseDown={() => handleMoveDown('up')} onMouseUp={handleMoveUp} onMouseLeave={handleMoveUp}><ChevronUp size={22} strokeWidth={2.5} /></button>
+                                <div />
+                                <button style={ptzStyle('left')} onMouseDown={() => handleMoveDown('left')} onMouseUp={handleMoveUp} onMouseLeave={handleMoveUp}><ChevronLeft size={22} strokeWidth={2.5} /></button>
+                                {menuMode ? (
+                                    <button style={ptzStyle('enter', { background: `rgba(21, 101, 192, ${Math.max(0.8, btnOpacity / 100)})` })} onClick={() => handleMenu('enter')}><span style={{ fontWeight: 'bold' }}>OK</span></button>
+                                ) : (
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#ffffff', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.85))' }}><Crosshair size={22} strokeWidth={2} /></div>
+                                )}
+                                <button style={ptzStyle('right')} onMouseDown={() => handleMoveDown('right')} onMouseUp={handleMoveUp} onMouseLeave={handleMoveUp}><ChevronRight size={22} strokeWidth={2.5} /></button>
+                                <div />
+                                <button style={ptzStyle('down')} onMouseDown={() => handleMoveDown('down')} onMouseUp={handleMoveUp} onMouseLeave={handleMoveUp}><ChevronDown size={22} strokeWidth={2.5} /></button>
+                                <div />
+                            </div>
+                            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '0 4px', gap: '4px' }}>
+                                <button style={{ ...ptzStyle('zoom-in'), flex: 1 }} onMouseDown={() => handleZoomDown('in')} onMouseUp={handleZoomUp} onMouseLeave={handleZoomUp}><ZoomIn size={16} strokeWidth={2.5} /> In</button>
+                                <button style={{ ...ptzStyle('zoom-out'), flex: 1 }} onMouseDown={() => handleZoomDown('out')} onMouseUp={handleZoomUp} onMouseLeave={handleZoomUp}><ZoomOut size={16} strokeWidth={2.5} /> Out</button>
+                            </div>
                         </div>
-                        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '0 5px', gap: '5px' }}>
-                            <button style={{ ...ptzStyle('zoom-in'), flex: 1 }} onMouseDown={() => handleZoomDown('in')} onMouseUp={handleZoomUp} onMouseLeave={handleZoomUp}><ZoomIn size={16} /> In</button>
-                            <button style={{ ...ptzStyle('zoom-out'), flex: 1 }} onMouseDown={() => handleZoomDown('out')} onMouseUp={handleZoomUp} onMouseLeave={handleZoomUp}><ZoomOut size={16} /> Out</button>
-                        </div>
-                    </div>
 
-                    {/* Speed Slider */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '4px 8px', background: 'rgba(0,0,0,0.3)', borderRadius: '4px' }}>
-                        <span style={{ fontSize: '9px', color: '#aaa', width: '38px', fontWeight: 'bold' }}>🏃 {speed}</span>
-                        <input type="range" min="1" max="24" step="1" title={`Velocidade Máx: ${speed}`} value={speed} onChange={e => setSpeed(parseInt(e.target.value))} style={{ flex: 1, height: '4px', accentColor: '#2196f3', cursor: 'pointer' }} />
-                    </div>
-
-                    {/* Presets + Preset Speed */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', background: 'rgba(0,0,0,0.5)', padding: '6px', borderRadius: '4px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                            <Clock size={10} style={{ color: '#ff9800' }} />
-                            <span style={{ fontSize: '9px', color: '#ff9800', width: '32px', fontWeight: 'bold' }}>{presetSpeed}</span>
-                            <input type="range" min="1" max="24" step="1" title={`Velocidade Preset: ${presetSpeed}`} value={presetSpeed} onChange={e => setPresetSpeed(parseInt(e.target.value))} style={{ flex: 1, height: '3px', accentColor: '#ff9800', cursor: 'pointer' }} />
+                        {/* Speed & Preset Speed Controls */}
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 6px', background: btnOpacity > 0 ? `rgba(0,0,0,${Math.min(0.6, (btnOpacity / 100) * 0.7)})` : 'transparent', borderRadius: '4px', backdropFilter: btnOpacity > 0 ? 'blur(3px)' : 'none' }}>
+                                <span style={{ fontSize: '9px', color: '#ccc', width: '32px', fontWeight: 'bold', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }}>🏃 {speed}</span>
+                                <input type="range" min="1" max="24" step="1" title={`Velocidade Movimento: ${speed}`} value={speed} onChange={e => setSpeed(parseInt(e.target.value))} style={{ flex: 1, height: '3px', accentColor: '#2196f3', cursor: 'pointer' }} />
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 6px', background: btnOpacity > 0 ? `rgba(0,0,0,${Math.min(0.6, (btnOpacity / 100) * 0.7)})` : 'transparent', borderRadius: '4px', backdropFilter: btnOpacity > 0 ? 'blur(3px)' : 'none' }}>
+                                <Clock size={10} style={{ color: '#ff9800', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }} />
+                                <span style={{ fontSize: '9px', color: '#ff9800', width: '18px', fontWeight: 'bold', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }}>{presetSpeed}</span>
+                                <input type="range" min="1" max="24" step="1" title={`Velocidade Preset: ${presetSpeed}`} value={presetSpeed} onChange={e => setPresetSpeed(parseInt(e.target.value))} style={{ flex: 1, height: '3px', accentColor: '#ff9800', cursor: 'pointer' }} />
+                            </div>
                         </div>
-                        <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
-                            <button onClick={() => setSaveMode(!saveMode)} style={{ background: saveMode ? '#e53935' : '#444', color: '#fff', border: 'none', padding: '8px', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s ease', boxShadow: saveMode ? '0 0 10px rgba(229,57,53,0.5)' : 'none', animation: saveMode ? 'pulse 1s infinite' : 'none' }} title={saveMode ? "SALVAR Ativo!" : "Salvar"}>
-                                <Save size={16} />
+
+                        {/* Quick Adjustments: Button Opacity & Preview Brightness */}
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 6px', background: btnOpacity > 0 ? `rgba(0,0,0,${Math.min(0.6, (btnOpacity / 100) * 0.7)})` : 'transparent', borderRadius: '4px', backdropFilter: btnOpacity > 0 ? 'blur(3px)' : 'none' }}>
+                                <Layers size={10} style={{ color: '#64b5f6', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }} />
+                                <span style={{ fontSize: '9px', color: '#64b5f6', width: '30px', fontWeight: 'bold', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }}>{btnOpacity}%</span>
+                                <input type="range" min="0" max="100" step="5" title={`Opacidade dos Botões: ${btnOpacity}% (0% = apenas ícones)`} value={btnOpacity} onChange={e => setBtnOpacity(parseInt(e.target.value))} style={{ flex: 1, height: '3px', accentColor: '#64b5f6', cursor: 'pointer' }} />
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 6px', background: btnOpacity > 0 ? `rgba(0,0,0,${Math.min(0.6, (btnOpacity / 100) * 0.7)})` : 'transparent', borderRadius: '4px', backdropFilter: btnOpacity > 0 ? 'blur(3px)' : 'none' }}>
+                                <Sun size={10} style={{ color: '#ffca28', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }} />
+                                <span style={{ fontSize: '9px', color: '#ffca28', width: '30px', fontWeight: 'bold', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }}>{previewBrightness}%</span>
+                                <input type="range" min="30" max="200" step="5" title={`Claridade do Preview: ${previewBrightness}%`} value={previewBrightness} onChange={e => setPreviewBrightness(parseInt(e.target.value))} style={{ flex: 1, height: '3px', accentColor: '#ffca28', cursor: 'pointer' }} />
+                            </div>
+                        </div>
+
+                        {/* Presets Row */}
+                        <div style={{ display: 'flex', gap: '4px', alignItems: 'center', background: btnOpacity > 0 ? `rgba(0,0,0,${Math.min(0.6, (btnOpacity / 100) * 0.7)})` : 'transparent', padding: '4px 6px', borderRadius: '4px', backdropFilter: btnOpacity > 0 ? 'blur(3px)' : 'none' }}>
+                            <button
+                                onClick={() => setSaveMode(!saveMode)}
+                                style={{
+                                    background: saveMode ? '#e53935' : (btnOpacity > 0 ? `rgba(60, 60, 60, ${btnOpacity / 100})` : 'transparent'),
+                                    color: '#ffffff',
+                                    border: btnOpacity > 0 ? `1px solid rgba(255, 255, 255, ${(btnOpacity / 100) * 0.25 + 0.12})` : '1px solid transparent',
+                                    padding: '6px',
+                                    borderRadius: '4px',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    backdropFilter: btnOpacity > 0 ? 'blur(3px)' : 'none',
+                                    filter: 'drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85))',
+                                    transition: 'all 0.2s ease',
+                                    boxShadow: saveMode ? '0 0 10px rgba(229,57,53,0.6)' : 'none',
+                                    animation: saveMode ? 'pulse 1s infinite' : 'none',
+                                    cursor: 'pointer'
+                                }}
+                                title={saveMode ? "SALVAR Ativo!" : "Salvar Posição"}
+                            >
+                                <Save size={14} strokeWidth={2.5} />
                             </button>
                             <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px' }}>
-                                {[1, 2, 3, 4].map(i => <PresetBtn key={i} num={i} saveMode={saveMode} onClick={() => handlePreset(i)} />)}
+                                {[1, 2, 3, 4].map(i => <PresetBtn key={i} num={i} saveMode={saveMode} opacity={btnOpacity} onClick={() => handlePreset(i)} />)}
                             </div>
                         </div>
                     </div>
+
+                    {/* Subtle Overlay Hint when icons are hidden */}
+                    {!showIcons && (
+                        <div
+                            onClick={() => setShowIcons(true)}
+                            style={{
+                                position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                cursor: 'pointer', zIndex: 2
+                            }}
+                            title="Clique para reexibir os Line Icons"
+                        >
+                            <div style={{
+                                background: 'rgba(0,0,0,0.6)', padding: '6px 12px', borderRadius: '20px',
+                                display: 'flex', alignItems: 'center', gap: '6px', color: '#64b5f6', fontSize: '11px',
+                                backdropFilter: 'blur(4px)', border: '1px solid rgba(100, 181, 246, 0.3)',
+                                filter: 'drop-shadow(0 2px 8px rgba(0,0,0,0.5))'
+                            }}>
+                                <Eye size={14} /> <span>Clique para exibir ícones</span>
+                            </div>
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -342,7 +482,136 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
 
             {/* === SETTINGS TAB === */}
             {activeTab === 'settings' && (
-                <div style={{ flex: 1, padding: '10px', zIndex: 1, background: 'rgba(5,5,5,0.95)', display: 'flex', flexDirection: 'column', gap: '15px' }}>
+                <div style={{ flex: 1, padding: '10px', zIndex: 1, background: 'rgba(5,5,5,0.95)', display: 'flex', flexDirection: 'column', gap: '15px', overflowY: 'auto' }}>
+                    <ControlGroup label="OPACIDADE DOS BOTÕES (TRANSPARÊNCIA E DESFOQUE)" icon={<Layers size={12} />}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px' }}>
+                                <span style={{ color: '#bbb' }}>Opacidade de fundo dos botões:</span>
+                                <span style={{ color: '#64b5f6', fontWeight: 'bold' }}>{btnOpacity}%</span>
+                            </div>
+                            <input
+                                type="range"
+                                min="0"
+                                max="100"
+                                step="5"
+                                value={btnOpacity}
+                                onChange={e => setBtnOpacity(parseInt(e.target.value))}
+                                style={{ width: '100%', height: '5px', accentColor: '#2196f3', cursor: 'pointer' }}
+                            />
+                            <div className="ccu-row" style={{ marginTop: '2px' }}>
+                                <OptionBtn label="0% (Apenas Ícones)" onClick={() => setBtnOpacity(0)} tooltip="Fundo e desfoque a zero" />
+                                <OptionBtn label="25%" onClick={() => setBtnOpacity(25)} tooltip="Muito Transparente" />
+                                <OptionBtn label="50% (Padrão)" onClick={() => setBtnOpacity(50)} tooltip="Padrão Recomendado" />
+                                <OptionBtn label="75%" onClick={() => setBtnOpacity(75)} tooltip="Semi-opaco" />
+                                <OptionBtn label="100%" onClick={() => setBtnOpacity(100)} tooltip="Totalmente Opaco" />
+                            </div>
+                            <span style={{ fontSize: '9px', color: '#888', fontStyle: 'italic' }}>* Em 0%, fundos, bordas e desfoques chegam a zero, mantendo apenas os line icons 100% visíveis sobre o vídeo.</span>
+                        </div>
+                    </ControlGroup>
+
+                    <ControlGroup label="VISIBILIDADE DOS LINE ICONS" icon={<Eye size={12} />}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#222', padding: '8px', borderRadius: '4px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <AnimatedEye open={showIcons} onClick={() => setShowIcons(!showIcons)} />
+                                <span style={{ fontSize: '11px', color: showIcons ? '#64b5f6' : '#bbb', fontWeight: 'bold' }}>
+                                    {showIcons ? "Line Icons Ativos (Exibindo)" : "Line Icons Desligados (Ocultos)"}
+                                </span>
+                            </div>
+                            <button
+                                onClick={() => setShowIcons(!showIcons)}
+                                style={{
+                                    background: showIcons ? '#1565c0' : '#444',
+                                    color: '#fff',
+                                    border: 'none',
+                                    borderRadius: '3px',
+                                    padding: '4px 10px',
+                                    fontSize: '10px',
+                                    cursor: 'pointer',
+                                    fontWeight: 'bold',
+                                    transition: 'all 0.2s ease'
+                                }}
+                            >
+                                {showIcons ? "DESLIGAR" : "LIGAR"}
+                            </button>
+                        </div>
+                    </ControlGroup>
+
+                    <ControlGroup label="CLARIDADE & AJUSTE DO PREVIEW DE VÍDEO" icon={<Sun size={12} />}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px' }}>
+                                    <span style={{ color: '#bbb' }}>☀️ Claridade / Brilho:</span>
+                                    <span style={{ color: '#ffca28', fontWeight: 'bold' }}>{previewBrightness}%</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min="30"
+                                    max="200"
+                                    step="5"
+                                    value={previewBrightness}
+                                    onChange={e => setPreviewBrightness(parseInt(e.target.value))}
+                                    style={{ width: '100%', height: '4px', accentColor: '#ffca28', cursor: 'pointer' }}
+                                />
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px' }}>
+                                    <span style={{ color: '#bbb' }}>👁️ Opacidade do Vídeo:</span>
+                                    <span style={{ color: '#4caf50', fontWeight: 'bold' }}>{previewOpacity}%</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min="10"
+                                    max="100"
+                                    step="5"
+                                    value={previewOpacity}
+                                    onChange={e => setPreviewOpacity(parseInt(e.target.value))}
+                                    style={{ width: '100%', height: '4px', accentColor: '#4caf50', cursor: 'pointer' }}
+                                />
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px' }}>
+                                    <span style={{ color: '#bbb' }}>◐ Contraste:</span>
+                                    <span style={{ color: '#ab47bc', fontWeight: 'bold' }}>{previewContrast}%</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min="50"
+                                    max="150"
+                                    step="5"
+                                    value={previewContrast}
+                                    onChange={e => setPreviewContrast(parseInt(e.target.value))}
+                                    style={{ width: '100%', height: '4px', accentColor: '#ab47bc', cursor: 'pointer' }}
+                                />
+                            </div>
+
+                            <button
+                                onClick={() => {
+                                    setPreviewBrightness(100);
+                                    setPreviewOpacity(100);
+                                    setPreviewContrast(100);
+                                }}
+                                style={{
+                                    padding: '6px',
+                                    background: '#333',
+                                    color: '#eee',
+                                    border: '1px solid #555',
+                                    borderRadius: '4px',
+                                    fontSize: '10px',
+                                    cursor: 'pointer',
+                                    marginTop: '4px',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: '6px'
+                                }}
+                            >
+                                <RefreshCw size={11} /> Redefinir Preview para Padrão (100%)
+                            </button>
+                        </div>
+                    </ControlGroup>
+
                     <ControlGroup label="CAMERA IP (VISCA / WS)" icon={<Crosshair size={12} />}>
                         <input type="text" placeholder="IP da Câmera (ex: 192.168.5.163)" value={cameraIp} onChange={e => setCameraIp(e.target.value)} style={{ padding: '8px', background: '#333', color: '#fff', border: '1px solid #555', borderRadius: '4px' }} />
                     </ControlGroup>
@@ -367,6 +636,40 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
 
             <style>{`
                 @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.6} }
+                @keyframes eyeBlink {
+                    0% { transform: scaleY(1); }
+                    50% { transform: scaleY(0.1); }
+                    100% { transform: scaleY(1); }
+                }
+                @keyframes eyeOpenAnim {
+                    0% { transform: scale(0.7) rotate(-15deg); opacity: 0.4; }
+                    50% { transform: scale(1.2) rotate(5deg); opacity: 0.9; }
+                    100% { transform: scale(1) rotate(0deg); opacity: 1; }
+                }
+                @keyframes eyeCloseAnim {
+                    0% { transform: scale(1) rotate(0deg); }
+                    50% { transform: scale(0.75) rotate(-10deg); opacity: 0.5; }
+                    100% { transform: scale(1) rotate(0deg); opacity: 0.85; }
+                }
+                .eye-anim-wrapper {
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+                }
+                .eye-blink {
+                    animation: eyeBlink 0.35s ease-in-out;
+                }
+                .eye-open .eye-icon-svg {
+                    animation: eyeOpenAnim 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+                    color: #64b5f6;
+                    filter: drop-shadow(0 0 5px rgba(100, 181, 246, 0.7));
+                }
+                .eye-closed .eye-icon-svg {
+                    animation: eyeCloseAnim 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+                    color: #ff7043;
+                    filter: drop-shadow(0 0 3px rgba(255, 112, 67, 0.5));
+                }
                 .ccu-row { display: flex; gap: 8px; width: 100%; }
             `}</style>
         </div>
@@ -374,6 +677,45 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
 };
 
 // --- Sub-components ---
+const AnimatedEye = ({ open, onClick, title }: { open: boolean; onClick: () => void; title?: string }) => {
+    const [blinking, setBlinking] = useState(false);
+
+    const handleClick = (e: React.MouseEvent) => {
+        e.stopPropagation();
+        setBlinking(true);
+        setTimeout(() => setBlinking(false), 350);
+        onClick();
+    };
+
+    return (
+        <button
+            onClick={handleClick}
+            title={title || (open ? "Desligar Line Icons (Ocultar)" : "Ligar Line Icons (Exibir)")}
+            style={{
+                background: 'transparent',
+                border: 'none',
+                color: open ? '#64b5f6' : '#9e9e9e',
+                cursor: 'pointer',
+                padding: '2px 4px',
+                borderRadius: '4px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                transition: 'all 0.2s ease',
+                transform: blinking ? 'scale(0.85)' : 'scale(1)',
+            }}
+        >
+            <div className={`eye-anim-wrapper ${open ? 'eye-open' : 'eye-closed'} ${blinking ? 'eye-blink' : ''}`}>
+                {open ? (
+                    <Eye size={15} strokeWidth={2.3} className="eye-icon-svg" />
+                ) : (
+                    <EyeOff size={15} strokeWidth={2.3} className="eye-icon-svg" />
+                )}
+            </div>
+        </button>
+    );
+};
+
 const TabButton = ({ active, onClick, icon, label }: any) => (
     <button onClick={onClick} style={{ flex: 1, padding: '10px 0', background: active ? '#222' : 'transparent', border: 'none', borderBottom: active ? '2px solid #2196f3' : '2px solid transparent', color: active ? '#fff' : '#666', cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '2px', fontSize: '9px', transition: 'all 0.2s ease' }}>
         {icon} {label}
@@ -421,11 +763,31 @@ const StepControl = ({ label, onUp, onDown }: any) => {
     );
 };
 
-const PresetBtn = ({ num, saveMode, onClick }: any) => {
+const PresetBtn = ({ num, saveMode, onClick, opacity = 50 }: any) => {
     const [p, setP] = useState(false);
+    const alpha = opacity / 100;
+    const blurAmount = Math.min(4, Math.round(alpha * 4));
     return (
         <button onClick={() => { setP(true); onClick(); setTimeout(() => setP(false), 400); }}
-            style={{ background: p ? '#fff' : (saveMode ? '#b71c1c' : '#333'), color: p ? '#000' : '#fff', border: p ? '1px solid #fff' : '1px solid #555', borderRadius: '3px', padding: '8px 0', fontSize: '11px', cursor: 'pointer', fontWeight: 'bold', transition: 'all 0.15s ease', transform: p ? 'scale(0.93)' : 'scale(1)', boxShadow: p ? '0 0 12px rgba(255,255,255,0.5)' : 'none' }}
+            style={{
+                background: p
+                    ? '#ffffff'
+                    : (saveMode ? `rgba(211, 47, 47, ${Math.max(0.8, alpha)})` : (alpha > 0 ? `rgba(45, 45, 45, ${alpha})` : 'transparent')),
+                color: p ? '#000' : '#ffffff',
+                border: p
+                    ? '1px solid #fff'
+                    : (alpha > 0 ? `1px solid rgba(255, 255, 255, ${alpha * 0.25 + 0.12})` : '1px solid transparent'),
+                borderRadius: '3px',
+                padding: '8px 0',
+                fontSize: '11px',
+                cursor: 'pointer',
+                fontWeight: 'bold',
+                backdropFilter: blurAmount > 0 ? `blur(${blurAmount}px)` : 'none',
+                filter: 'drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85))',
+                transition: 'all 0.15s ease',
+                transform: p ? 'scale(0.93)' : 'scale(1)',
+                boxShadow: p ? '0 0 12px rgba(255,255,255,0.6)' : (alpha > 0 ? `0 2px 4px rgba(0,0,0,${alpha * 0.3})` : 'none')
+            }}
             title={saveMode ? `GRAVAR ${num}` : `Preset ${num}`}>
             {num}
         </button>
