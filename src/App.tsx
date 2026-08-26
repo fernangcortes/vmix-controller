@@ -3,13 +3,13 @@ import { Rnd } from 'react-rnd'
 import './grid-layout.css'
 import { VmixController, VmixInput } from './lib/vmix'
 import { VMIX_COMMANDS, getCommandCategories, getCommandsByCategory } from './lib/vmixCommands'
-import { Settings, Plus, Layout, Type, MousePointer2, Save, Upload, Edit, Trash2, Video } from 'lucide-react';
+import { Settings, Plus, Layout, Type, MousePointer2, Save, Upload, Edit, Trash2, Video, Eye, EyeOff } from 'lucide-react';
 import { PreviewWidget } from './components/PreviewWidget';
 import PTZWidget from './components/PTZWidget';
 import { ButtonWidget } from './components/ButtonWidget';
 import { TitleListWidget } from './components/TitleListWidget';
 import { LabelWidget } from './components/LabelWidget';
-import { GroupWidget } from './components/GroupWidget';
+import { GroupWidget, HalfEyeIcon } from './components/GroupWidget';
 import { TimelineWidget } from './components/TimelineWidget';
 import Sidebar from './components/Sidebar';
 import { Widget, WidgetType } from './types';
@@ -1151,7 +1151,7 @@ function AppContent() {
       newWidget.props = { inputKey: inputs[0]?.key || '', refreshRate: 1000, zIndex: 1 };
       newWidget.w = 160; newWidget.h = 90; // 16:9 ratio
     } else if (type === 'group') {
-      newWidget.props = { label: 'AREA', background: 'rgba(255, 255, 255, 0.05)', borderWidth: 2, borderColor: '#555', borderStyle: 'dashed', zIndex: 0 };
+      newWidget.props = { label: 'AREA', background: 'rgba(255, 255, 255, 0.05)', borderWidth: 2, borderColor: '#555', borderStyle: 'dashed', zIndex: 0, visibilityMode: 'open' };
       newWidget.w = 400; newWidget.h = 300;
     } else if (type === 'timeline') {
       newWidget.props = { label: 'TIMELINE', background: 'rgba(0, 0, 0, 0.4)', borderWidth: 2, borderColor: '#ff9800', borderStyle: 'solid', zIndex: 0, currentStep: 0 };
@@ -1763,6 +1763,39 @@ function AppContent() {
                 <div style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', cursor: 'grab', zIndex: 99 }} />
                 {isSelected && (
                   <div style={{ position: 'absolute', top: -24, right: 0, display: 'flex', gap: '2px', zIndex: 100 }}>
+                    {w.type === 'group' && (
+                      <button
+                        title={
+                          (w.props.visibilityMode || 'open') === 'open'
+                            ? 'Aberto: Box e botões visíveis no Done (Clique para alternar: Meio-fechado)'
+                            : w.props.visibilityMode === 'half'
+                            ? 'Meio-fechado: Fundo invisível, apenas botões no Done (Clique para alternar: Fechado)'
+                            : 'Fechado: Box e botões ocultos no Done (Clique para alternar: Aberto)'
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const cur = w.props.visibilityMode || 'open';
+                          const next = cur === 'open' ? 'half' : cur === 'half' ? 'closed' : 'open';
+                          updateWidget(w.i, { props: { ...w.props, visibilityMode: next } });
+                        }}
+                        style={{
+                          background: w.props.visibilityMode === 'closed' ? '#d32f2f' : w.props.visibilityMode === 'half' ? '#ff9800' : '#222',
+                          border: '1px solid rgba(255,255,255,0.2)',
+                          color: '#fff',
+                          width: '20px',
+                          height: '20px',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          padding: 0
+                        }}
+                      >
+                        {(w.props.visibilityMode || 'open') === 'open' && <Eye size={12} />}
+                        {w.props.visibilityMode === 'half' && <HalfEyeIcon size={12} color="#fff" />}
+                        {w.props.visibilityMode === 'closed' && <EyeOff size={12} />}
+                      </button>
+                    )}
                     <button title="Pop-out to New Window" onClick={() => window.open(`${window.location.origin}${window.location.pathname}?popout=${w.i}`, '_blank', 'width=800,height=600')} style={{ background: '#673ab7', border: 'none', color: '#fff', width: '20px', height: '20px', cursor: 'pointer', fontSize: '10px' }}>⇗</button>
                     <button title="Bring to Front" onClick={() => bringToFront(w.i)} style={{ background: '#444', border: 'none', color: '#fff', width: '20px', height: '20px', cursor: 'pointer', fontSize: '9px' }}>▲</button>
                     <button title="Send to Back" onClick={() => sendToBack(w.i)} style={{ background: '#444', border: 'none', color: '#fff', width: '20px', height: '20px', cursor: 'pointer', fontSize: '9px' }}>▼</button>
@@ -1816,9 +1849,21 @@ function AppContent() {
 
         {/* RUN MODE: Same layout as edit, but with CSS scale for responsiveness */}
         {!editMode && (() => {
-          // Calculate max extent of all widgets
-          const maxX = widgets.length > 0
-            ? Math.max(...widgets.map(w => w.x + w.w)) + 20 // +20 for padding
+          const visibleWidgets = widgets.filter(w => {
+            if (w.type === 'group' && w.props.visibilityMode === 'closed') return false;
+            if (w.props.attachedTo) {
+              const parentGroup = widgets.find(g => g.i === w.props.attachedTo && g.type === 'group');
+              if (parentGroup) {
+                if (parentGroup.props.visibilityMode === 'closed') return false;
+                if ((w.props.layer || 1) !== (parentGroup.props.currentLayer || 1)) return false;
+              }
+            }
+            return true;
+          });
+
+          // Calculate max extent of visible widgets
+          const maxX = visibleWidgets.length > 0
+            ? Math.max(...visibleWidgets.map(w => w.x + w.w)) + 20 // +20 for padding
             : windowWidth;
 
           // Calculate scale factor (min 0.5, max 1.0)
@@ -1835,13 +1880,7 @@ function AppContent() {
                 marginBottom: scaleFactor < 1 ? `-${(1 - scaleFactor) * 100}%` : 0
               }}
             >
-              {widgets.filter(w => {
-                if (w.props.attachedTo) {
-                  const parentGroup = widgets.find(g => g.i === w.props.attachedTo && g.type === 'group');
-                  if (parentGroup && (w.props.layer || 1) !== (parentGroup.props.currentLayer || 1)) return false;
-                }
-                return true;
-              }).map(w => (
+              {visibleWidgets.map(w => (
                 <div
                   key={w.i}
                   id={w.i}
@@ -2173,10 +2212,66 @@ function AppContent() {
                   const selW = widgets.find(w => selectedWidgetIds.length === 1 && w.i === selectedWidgetIds[0]);
                   if (!selW) return null;
                   if (selW.type === 'group') {
+                    const curVis = builderProps.visibilityMode || 'open';
                     return (
-                      <div className="field-group" style={{ background: 'var(--bg-surface)', padding: '6px 8px', border: '1px solid rgba(255,255,255,0.06)' }}>
-                        <label>Number of Layers (Pages)</label>
-                        <input type="number" className="input-lg" value={builderProps.layers || 1} onChange={e => setBuilderProps({ ...builderProps, layers: parseInt(e.target.value) })} min={1} max={10} />
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '8px' }}>
+                        <div className="field-group" style={{ background: 'var(--bg-surface)', padding: '6px 8px', border: '1px solid rgba(255,255,255,0.06)' }}>
+                          <label>Modo de Exibição no Done (Operação)</label>
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px', marginTop: '4px' }}>
+                            <button
+                              type="button"
+                              onClick={() => setBuilderProps({ ...builderProps, visibilityMode: 'open' })}
+                              style={{
+                                display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '3px',
+                                padding: '6px 2px', fontSize: '10px', fontWeight: 'bold',
+                                background: curVis === 'open' ? '#00e5ff22' : '#222',
+                                color: curVis === 'open' ? '#00e5ff' : '#888',
+                                border: `1px solid ${curVis === 'open' ? '#00e5ff' : '#444'}`,
+                                borderRadius: '4px', cursor: 'pointer'
+                              }}
+                            >
+                              <Eye size={14} />
+                              <span>Aberto</span>
+                              <span style={{ fontSize: '8px', opacity: 0.7, fontWeight: 'normal' }}>Box + Botões</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setBuilderProps({ ...builderProps, visibilityMode: 'half' })}
+                              style={{
+                                display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '3px',
+                                padding: '6px 2px', fontSize: '10px', fontWeight: 'bold',
+                                background: curVis === 'half' ? '#ff980022' : '#222',
+                                color: curVis === 'half' ? '#ff9800' : '#888',
+                                border: `1px solid ${curVis === 'half' ? '#ff9800' : '#444'}`,
+                                borderRadius: '4px', cursor: 'pointer'
+                              }}
+                            >
+                              <HalfEyeIcon size={14} color={curVis === 'half' ? '#ff9800' : '#888'} />
+                              <span>Meio-fechado</span>
+                              <span style={{ fontSize: '8px', opacity: 0.7, fontWeight: 'normal' }}>Sem fundo</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setBuilderProps({ ...builderProps, visibilityMode: 'closed' })}
+                              style={{
+                                display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '3px',
+                                padding: '6px 2px', fontSize: '10px', fontWeight: 'bold',
+                                background: curVis === 'closed' ? '#d32f2f22' : '#222',
+                                color: curVis === 'closed' ? '#f44336' : '#888',
+                                border: `1px solid ${curVis === 'closed' ? '#d32f2f' : '#444'}`,
+                                borderRadius: '4px', cursor: 'pointer'
+                              }}
+                            >
+                              <EyeOff size={14} />
+                              <span>Fechado</span>
+                              <span style={{ fontSize: '8px', opacity: 0.7, fontWeight: 'normal' }}>Oculto</span>
+                            </button>
+                          </div>
+                        </div>
+                        <div className="field-group" style={{ background: 'var(--bg-surface)', padding: '6px 8px', border: '1px solid rgba(255,255,255,0.06)' }}>
+                          <label>Number of Layers (Pages)</label>
+                          <input type="number" className="input-lg" value={builderProps.layers || 1} onChange={e => setBuilderProps({ ...builderProps, layers: parseInt(e.target.value) })} min={1} max={10} />
+                        </div>
                       </div>
                     );
                   } else {
