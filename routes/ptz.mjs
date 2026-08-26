@@ -1,4 +1,6 @@
 import express from 'express';
+import { spawn } from 'child_process';
+import path from 'path';
 import { sendVisca, getCameraPosition, executeRoiFraming } from '../backend/visca_controller.mjs';
 
 const router = express.Router();
@@ -157,6 +159,66 @@ router.post('/store-preset', (req, res) => {
     const { id, ip } = req.body;
     sendVisca('store-preset', { id, ip });
     res.json({ status: 'sent' });
+});
+
+// ========== BACKEND PTZ AUTO-TRACKING PROXY (PORTA 5055) ==========
+const TRACKER_URLS = [
+    'http://tracker:5055',
+    'http://host.docker.internal:5055',
+    'http://127.0.0.1:5055',
+    'http://localhost:5055'
+];
+
+async function callTrackerService(path, options = {}) {
+    for (const baseUrl of TRACKER_URLS) {
+        try {
+            const res = await fetch(`${baseUrl}${path}`, {
+                ...options,
+                headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }
+            });
+            if (res.ok) {
+                return await res.json();
+            }
+        } catch {
+            // Try next URL
+        }
+    }
+    throw new Error('Serviço de IA Python (porta 5055) inacessível');
+}
+
+router.post('/auto-track/start', async (req, res) => {
+    try {
+        const data = await callTrackerService('/start', {
+            method: 'POST',
+            body: JSON.stringify(req.body)
+        });
+        res.json(data);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+router.post('/auto-track/stop', async (req, res) => {
+    try {
+        const data = await callTrackerService('/stop', {
+            method: 'POST',
+            body: JSON.stringify(req.body)
+        });
+        res.json(data);
+    } catch (err) {
+        // Envia stop manual VISCA como fallback
+        sendVisca('move', { direction: 'stop', ip: req.body.ip || '192.168.5.163' });
+        res.json({ status: 'stopped', fallback: true });
+    }
+});
+
+router.get('/auto-track/status', async (req, res) => {
+    try {
+        const data = await callTrackerService('/status');
+        res.json(data);
+    } catch (err) {
+        res.json({ running: false, error: err.message, fps: 0, box: null });
+    }
 });
 
 export default router;

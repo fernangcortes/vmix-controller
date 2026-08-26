@@ -37,3 +37,18 @@ services:
       - "host.docker.internal:host-gateway"
     environment:
       - ATEM_IP=${ATEM_IP}
+
+  tracker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.tracker
+    container_name: vmix-tracker-ai
+    volumes:
+      - ./backend:/app
+    ports:
+      - "5055:5055"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - CAMERA_IP=${CAMERA_IP}
+    restart: unless-stopped

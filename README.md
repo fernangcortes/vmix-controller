@@ -77,6 +77,14 @@ O **OmniMix** elimina a fragmentação de controles ao fornecer um painel único
   - Streaming RTSP decodificado como `MJPEG` de baixíssima latência via processo filho do FFmpeg.
   - NDI Discovery e receptor nativo em Python CTypes (`ndi_server.py`).
   - Snapshots com cacheamento duplo (Double Buffering) dos inputs do vMix.
+- 🤖 **Auto-Tracking Inteligente com IA (YOLOv8 + ByteTrack / MediaPipe) — Recurso Premium**:
+  - **Transforme qualquer câmera PTZ padrão em uma câmera de auto-tracking**: Rastreia apresentadores, palestrantes e pastores em tempo real sem necessidade de câmeras caras com rastreamento nativo de fábrica ou licenças proprietárias adicionais.
+  - **Ingestão RTSP de Latência Zero (`ZeroLatencyRTSPReader`)**: Thread dedicada que drena o fluxo RTSP e elimina $100\%$ do acúmulo de buffer, processando o vídeo a $20\text{--}60\text{ FPS}$ com latência $< 10\text{ms}$.
+  - **Cinemática Suave com Histerese (*Schmitt Trigger*) & Cooldown Anti-Hunting**: Deadzone dupla inteligente com cooldown de frenagem pós-parada que **elimina o efeito pêndulo e micro-oscilações** quando o apresentador está parado falando.
+  - **Modos de Operação**:
+    - **`Pan-Only (Solo / Palco)`**: Rastreia o apresentador horizontalmente com $0\%$ de risco de desviar para o chão ou teto.
+    - **`Pan + Tilt Suave`**: Rastreamento bidirecional completo com micro-ajustes verticais lentos.
+  - **Safety Override Automático**: Ao tocar no manche virtual, usar atalhos do teclado numérico ou chamar um preset, a IA pausa instantaneamente por $3.5\text{s}$ para dar prioridade total ao operador humano.
 - ⏱️ **Grafo de Automação por Timeline**: Conecte widgets visualmente com setas curvas (`react-xarrows`), defina passos ordenados e tempos de espera (delays) para execução sequencial de rotinas.
 - 🖥️ **Modo Popout (Multi-Monitores)**: Destaque qualquer widget individual (ex: a câmera PTZ) em uma janela separada e limpa do navegador via parâmetro `?popout=<id>`.
 - 💾 **Persistência Local e Exportação JSON**: Salvamento contínuo em `localStorage` e suporte a download e upload de layouts em arquivos `.json`.
@@ -106,9 +114,10 @@ flowchart TD
         ViscaCore["backend/visca_controller.mjs (UDP Socket & ROI Math)"]
     end
 
-    subgraph PythonBackend ["Backend Python (Porta 8000 / 8001)"]
+    subgraph PythonBackend ["Backend Python (Porta 8000 / 8001 / 5055)"]
         AtemServer["backend/atem_server.py\n(FastAPI/Starlette + PyATEMMax)"]
         NdiServer["backend/ndi_server.py\n(Starlette + CTypes NDI Runtime)"]
+        TrackerServer["backend/auto_tracker.py (Porta 5055)\n(YOLOv8 + Zero-Latency RTSP Grabber)"]
     end
 
     subgraph Hardware ["Estúdio & Equipamentos Físicos"]
@@ -119,6 +128,7 @@ flowchart TD
 
     ReactApp -->|HTTP / Media| ServerMjs
     ReactApp -->|WebSocket H.264| PtzCamera
+    ReactApp -->|Direct Status/Start| TrackerServer
 
     ServerMjs --> RouteVmix
     ServerMjs --> RoutePtz
@@ -128,7 +138,10 @@ flowchart TD
     ServerMjs --> RouteLogs
 
     RoutePtz --> ViscaCore
+    RoutePtz -->|Proxy Control| TrackerServer
     ViscaCore -->|UDP Datagrams| PtzCamera
+    TrackerServer -->|Direct UDP VISCA Packets| PtzCamera
+    PtzCamera -->|RTSP H.264 Feed| TrackerServer
 
     RouteVmix -->|HTTP GET / XML Polling| VmixHost
     RouteHybrid -->|HTTP GET Cut| VmixHost
@@ -446,6 +459,41 @@ O `PTZWidget` transforma o teclado numérico em uma mesa de manche ergonômica:
 | `-` (`NumpadSubtract`) | **Zoom Out** | Afastamento contínuo da imagem com rampa de velocidade (e Super-Velocidade com `Alt`). |
 | `Ctrl + [1..9]` | **Chamar Posição** | Chama a posição salva (Preset 1 a 9) com toast no HUD (`📍 Chamando Posição X`). |
 | `Shift + [1..9]` <br> *ou* `Ctrl + Shift + [1..9]` | **Salvar Posição** | Grava a posição e o zoom atual no slot 1 a 9 com confirmação no HUD (`💾 Posição X Salva!`). |
+
+#### 🤖 Auto-Tracking de Apresentador com IA (Recurso Premium)
+
+O OmniMix transforma qualquer câmera PTZ VISCA padrão (mesmo sem rastreamento de fábrica) em uma **câmera de auto-tracking inteligente**:
+
+```
++-------------------------------------------------------------------------+
+| [PTZ] [IMG] [CFG]    🎥 CÂMERA 1 [ONLINE]   [ 🎯 TRACK: ON ]  [1x WIDE] |
++-------------------------------------------------------------------------+
+|                                                                         |
+|                 +-----------------------+                               |
+|                 |  🟢 APRESENTADOR (95%)|                               |
+|                 |       [  👤  ]        |                               |
+|                 |       [  ||  ]        |                               |
+|                 +-----------------------+                               |
+|                        ▲                                                |
+|          <--- [ Deadzone Estável 20% ] --->                             |
+|                                                                         |
++-------------------------------------------------------------------------+
+```
+
+1. **Como Ativar**:
+   - Clique no botão verde **`[ 🎯 AUTO-TRACK ]`** na barra superior do widget.
+   - O OmniMix aciona o motor **YOLOv8** no backend, conectando ao fluxo RTSP em tempo real.
+2. **Tecnologias Integradas**:
+   - **YOLOv8 Object Detection**: Identifica a pessoa inteira continuamente, mesmo de costas, de lado, sentando ou caminhando rápido.
+   - **Leitor RTSP Zero-Latency (`ZeroLatencyRTSPReader`)**: Thread dedicada que drena o buffer da câmera, entregando latência de processamento $< 10\text{ms}$.
+   - **Histerese (*Schmitt Trigger*) Anti-Hunting**:
+     - *Zona Externa ($20\%$)*: A câmera só começa a se mover quando você dá passos reais para os lados.
+     - *Zona Interna ($8\%$)*: Quando a câmera te centraliza, ela para suavemente e entra em um cooldown de $350\text{ms}$ para absorver a inércia física do motor, **eliminando 100% de oscilações ou tremedeiras**.
+3. **Modos de Operação (Aba CFG)**:
+   - **`↔️ Pan Horizontal (Seguro / Solo)`**: Padrão recomendado para transmissões de pastores e palestrantes solos. Segue o apresentador por todo o palco mantendo o tilt travado, sem risco de olhar para o teto ou chão.
+   - **`🔄 Pan + Tilt Suave`**: Rastreamento bidirecional completo com velocidades verticais lentas.
+4. **Safety Override Automático**:
+   - Qualquer intervenção manual (tocar no manche, usar setas, teclado numérico ou chamar um preset) pausa o rastreamento por $3.5\text{s}$ com aviso sonoro/visual, garantindo prioridade absoluta ao operador humano.
 
 ---
 

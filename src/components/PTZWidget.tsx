@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Save, Menu, Activity, Crosshair, Sun, Eye, EyeOff, Settings, Aperture, Video, Clock, Layers, Sliders, RefreshCw, Disc, Target, Check, X, Maximize2 } from 'lucide-react';
+import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Save, Menu, Activity, Crosshair, Sun, Eye, EyeOff, Settings, Aperture, Video, Clock, Layers, Sliders, RefreshCw, Disc, Target, Check, X, Maximize2, User, UserCheck, Sparkles, Radio, ShieldAlert } from 'lucide-react';
 import { calculateRoiFraming, calculateTapToCenter, getStrict16x9Box, getVideoViewportBounds, viscaZoomToMagnification, SelectionBox, ViewportBounds, RoiFramingResult, LensConfig, DEFAULT_LENS_CONFIG } from '../utils/ptzMath';
+import { TrackingConfig, DEFAULT_TRACKING_CONFIG, TrackedPerson, calculateTrackingStep, calculateTrackingStepWithHysteresis, INITIAL_TRACKING_STATE, TrackingState, smoothPoint, selectTargetPerson, getDeadzoneBounds } from '../utils/trackingMath';
+import { initBrowserVision, detectPersonsInFrame } from '../utils/visionTracker';
 
 declare const Wfs: any; // Loaded globally from /wfs.js
 
@@ -105,6 +107,41 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
         return saved !== null ? parseInt(saved, 10) : 100;
     });
 
+    // ========== AUTO-TRACKING DE PESSOAS (IA) ==========
+    const [trackingConfig, setTrackingConfig] = useState<TrackingConfig>(() => {
+        const saved = localStorage.getItem(`ptz_tracking_config_${id}`);
+        if (saved) {
+            try { return { ...DEFAULT_TRACKING_CONFIG, ...JSON.parse(saved) }; } catch { }
+        }
+        return DEFAULT_TRACKING_CONFIG;
+    });
+    const [isTrackingActive, setIsTrackingActive] = useState<boolean>(false);
+    const [trackedPersons, setTrackedPersons] = useState<TrackedPerson[]>([]);
+    const [activeTarget, setActiveTarget] = useState<TrackedPerson | null>(null);
+    const [lockedTargetId, setLockedTargetId] = useState<number | null>(null);
+    const [trackingStatus, setTrackingStatus] = useState<'idle' | 'loading' | 'tracking' | 'searching' | 'paused'>('idle');
+    const [showTrackingGuides, setShowTrackingGuides] = useState<boolean>(() => {
+        const saved = localStorage.getItem(`ptz_tracking_guides_${id}`);
+        return saved !== null ? saved === 'true' : false;
+    });
+
+    const isTrackingActiveRef = useRef(false);
+    isTrackingActiveRef.current = isTrackingActive;
+
+    const trackingConfigRef = useRef(trackingConfig);
+    trackingConfigRef.current = trackingConfig;
+
+    const lockedTargetIdRef = useRef<number | null>(null);
+    lockedTargetIdRef.current = lockedTargetId;
+
+    const clickTargetPointRef = useRef<{ x: number; y: number } | null>(null);
+    const prevTargetAnchorRef = useRef<{ x: number; y: number } | null>(null);
+    const prevTrackingErrorRef = useRef<{ x: number; y: number; dt: number } | null>(null);
+    const lastTrackingCommandRef = useRef<{ panDir: number; tiltDir: number; panSpeed: number; tiltSpeed: number } | null>(null);
+    const trackingStateRef = useRef<TrackingState>({ ...INITIAL_TRACKING_STATE });
+    const trackingAnimationIdRef = useRef<number | null>(null);
+    const lastInferenceTimeRef = useRef<number>(0);
+    const safetyPauseUntilRef = useRef<number>(0);
 
     const backendUrl = getBackendUrl();
     const videoRef = useRef<HTMLVideoElement>(null);
@@ -204,6 +241,14 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
         localStorage.setItem(`ptz_zoom_trim_${id}`, String(zoomTrim));
     }, [zoomTrim, id]);
 
+    useEffect(() => {
+        localStorage.setItem(`ptz_tracking_config_${id}`, JSON.stringify(trackingConfig));
+    }, [trackingConfig, id]);
+
+    useEffect(() => {
+        localStorage.setItem(`ptz_tracking_guides_${id}`, String(showTrackingGuides));
+    }, [showTrackingGuides, id]);
+
     // Preview: WebSocket H.264 (default) or vMix snapshot (if key set)
     useEffect(() => {
         if (vmixInputKey) {
@@ -244,6 +289,281 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
             setConnected(true);
         } catch { setConnected(false); }
     }, [backendUrl, cameraIp]);
+
+    const showToast = useCallback((text: string, type: 'info' | 'success' | 'warn' = 'info') => {
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        setToastMsg({ text, type });
+        toastTimerRef.current = setTimeout(() => {
+            setToastMsg(null);
+            toastTimerRef.current = null;
+        }, 1800);
+    }, []);
+
+    // ========== AUTO-TRACKING CONTROLS & SAFETY OVERRIDE ==========
+    const triggerSafetyOverride = useCallback((reason: string = 'Comando Manual') => {
+        if (isTrackingActiveRef.current) {
+            safetyPauseUntilRef.current = Date.now() + 3500; // Pausa por 3.5 segundos
+            setTrackingStatus('paused');
+            showToast(`⚠️ Auto-Tracking Pausado (${reason})`, 'warn');
+        }
+    }, [showToast]);
+
+    const toggleAutoTracking = useCallback(async () => {
+        if (isTrackingActive) {
+            setIsTrackingActive(false);
+            setTrackingStatus('idle');
+            setTrackedPersons([]);
+            setActiveTarget(null);
+            setLockedTargetId(null);
+            prevTargetAnchorRef.current = null;
+            lastTrackingCommandRef.current = null;
+            trackingStateRef.current = { ...INITIAL_TRACKING_STATE };
+            if (trackingAnimationIdRef.current) {
+                cancelAnimationFrame(trackingAnimationIdRef.current);
+                trackingAnimationIdRef.current = null;
+            }
+            try {
+                await fetch(`http://localhost:5055/stop`, { method: 'POST' }).catch(() => {});
+                await fetch(`${backendUrl}/api/ptz/auto-track/stop`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ip: cameraIp })
+                }).catch(() => {});
+            } catch {}
+            sendPtz('move', { panDir: 0x03, tiltDir: 0x03, panSpeed: 1, tiltSpeed: 1 });
+            sendPtz('move', { direction: 'stop' });
+            showToast('⏹️ Auto-Tracking Desativado', 'info');
+        } else {
+            setTrackingStatus('loading');
+
+            const useBackend = trackingConfig.engine === 'backend' || trackingConfig.engine === 'auto';
+            if (useBackend) {
+                showToast('🚀 Iniciando Motor YOLOv8 (Backend / CPU & GPU)...', 'info');
+                try {
+                    const payload = {
+                        ip: cameraIp,
+                        rtspUrl: `rtsp://${cameraIp}:554/live/av0`,
+                        deadzone: trackingConfig.deadzoneX,
+                        mode: trackingConfig.mode,
+                        panInvert: trackingConfig.panInvert,
+                        tiltInvert: trackingConfig.tiltInvert
+                    };
+
+                    let started = false;
+                    // Tenta porta direta 5055 no host
+                    try {
+                        const r5055 = await fetch(`http://localhost:5055/start`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(payload)
+                        });
+                        if (r5055.ok) started = true;
+                    } catch {}
+
+                    // Fallback para rota do middleware
+                    if (!started) {
+                        const resp = await fetch(`${backendUrl}/api/ptz/auto-track/start`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(payload)
+                        });
+                        const data = await resp.json();
+                        if (data.status === 'started') started = true;
+                    }
+
+                    if (started) {
+                        setIsTrackingActive(true);
+                        setTrackingStatus('searching');
+                        showToast('🎯 Auto-Tracking YOLOv8 Ativo e Rastreando!', 'success');
+                        return;
+                    }
+                } catch (e: any) {
+                    console.warn('[PTZ Backend AutoTrack Fallback]:', e);
+                }
+            }
+
+            // Fallback para Browser se Backend não responder
+            showToast('🔄 Inicializando IA no Navegador (MediaPipe)...', 'info');
+            try {
+                await initBrowserVision();
+                setIsTrackingActive(true);
+                setTrackingStatus('searching');
+                showToast('🎯 Auto-Tracking Ativo! (Motor Navegador)', 'success');
+            } catch (err: any) {
+                setTrackingStatus('idle');
+                showToast(`❌ Falha ao iniciar IA: ${err.message || 'Erro de carregamento'}`, 'warn');
+            }
+        }
+    }, [isTrackingActive, trackingConfig, cameraIp, backendUrl, sendPtz, showToast]);
+
+    // ========== BACKEND AUTO-TRACKING STATUS POLLER ==========
+    useEffect(() => {
+        if (!isTrackingActive) return;
+        const useBackend = trackingConfig.engine === 'backend' || trackingConfig.engine === 'auto';
+        if (!useBackend) return;
+
+        const interval = setInterval(async () => {
+            try {
+                let data: any = null;
+                try {
+                    const r = await fetch(`http://localhost:5055/status`);
+                    if (r.ok) data = await r.json();
+                } catch {}
+
+                if (!data) {
+                    const r = await fetch(`${backendUrl}/api/ptz/auto-track/status`);
+                    if (r.ok) data = await r.json();
+                }
+
+                if (data && data.box) {
+                    setTrackingStatus('tracking');
+                    const targetPerson: TrackedPerson = {
+                        id: 1,
+                        bbox: {
+                            x: data.box.x,
+                            y: data.box.y,
+                            width: data.box.w,
+                            height: data.box.h
+                        },
+                        confidence: data.box.conf || 0.9,
+                        centerPoint: { x: data.box.x + data.box.w / 2, y: data.box.y + data.box.h * 0.35 }
+                    };
+                    setTrackedPersons([targetPerson]);
+                    setActiveTarget(targetPerson);
+                } else if (data && data.running) {
+                    setTrackingStatus('searching');
+                    setTrackedPersons([]);
+                    setActiveTarget(null);
+                }
+            } catch {}
+        }, 80);
+
+        return () => clearInterval(interval);
+    }, [isTrackingActive, trackingConfig.engine, backendUrl]);
+
+    // ========== BROWSER AUTO-TRACKING INFERENCE & MOTION LOOP (Apenas quando engine === 'browser') ==========
+    useEffect(() => {
+        if (!isTrackingActive || trackingConfig.engine === 'backend') {
+            if (trackingAnimationIdRef.current) {
+                cancelAnimationFrame(trackingAnimationIdRef.current);
+                trackingAnimationIdRef.current = null;
+            }
+            return;
+        }
+
+        let isRunning = true;
+
+        const processTrackingFrame = () => {
+            if (!isRunning) return;
+
+            const now = performance.now();
+            const realTime = Date.now();
+
+            // 1. Checa se está em pausa de segurança por comando do operador humano
+            if (realTime < safetyPauseUntilRef.current) {
+                setTrackingStatus('paused');
+                trackingAnimationIdRef.current = requestAnimationFrame(processTrackingFrame);
+                return;
+            }
+
+            // 2. Throttling de inferência (~50ms = ~20 FPS para manter CPU < 10%)
+            if (now - lastInferenceTimeRef.current >= 50 && videoRef.current && videoRef.current.videoWidth > 0) {
+                lastInferenceTimeRef.current = now;
+
+                try {
+                    const persons = detectPersonsInFrame(videoRef.current, now);
+                    setTrackedPersons(persons);
+
+                    const target = selectTargetPerson(
+                        persons,
+                        lockedTargetIdRef.current,
+                        clickTargetPointRef.current,
+                        activeTarget
+                    );
+                    clickTargetPointRef.current = null;
+                    setActiveTarget(target);
+
+                    if (target) {
+                        setTrackingStatus('tracking');
+
+                        // Suaviza o ponto âncora com filtro adaptativo
+                        const smoothedAnchor = smoothPoint(
+                            target.centerPoint,
+                            prevTargetAnchorRef.current,
+                            trackingConfigRef.current.smoothing
+                        );
+                        prevTargetAnchorRef.current = smoothedAnchor;
+
+                        // Calcula comandos com histerese (Schmitt trigger) e cooldown pós-parada
+                        const currentMag = viscaZoomToMagnification(liveZoomVisca, lensMaxZoom);
+                        const { cmd, nextState } = calculateTrackingStepWithHysteresis(
+                            { ...target, centerPoint: smoothedAnchor },
+                            trackingConfigRef.current,
+                            trackingStateRef.current,
+                            realTime,
+                            currentMag
+                        );
+                        trackingStateRef.current = nextState;
+
+                        if (cmd.shouldMove) {
+                            const pDir = cmd.panDir === -1 ? 0x01 : (cmd.panDir === 1 ? 0x02 : 0x03);
+                            const tDir = cmd.tiltDir === 1 ? 0x01 : (cmd.tiltDir === -1 ? 0x02 : 0x03);
+
+                            const lastCmd = lastTrackingCommandRef.current;
+                            const hasChanged = !lastCmd || lastCmd.panDir !== pDir || lastCmd.tiltDir !== tDir ||
+                                Math.abs(lastCmd.panSpeed - cmd.panSpeed) >= 1 || Math.abs(lastCmd.tiltSpeed - cmd.tiltSpeed) >= 1;
+
+                            if (hasChanged) {
+                                sendPtz('move', {
+                                    panDir: pDir,
+                                    tiltDir: tDir,
+                                    panSpeed: cmd.panSpeed,
+                                    tiltSpeed: cmd.tiltSpeed
+                                });
+                                lastTrackingCommandRef.current = { panDir: pDir, tiltDir: tDir, panSpeed: cmd.panSpeed, tiltSpeed: cmd.tiltSpeed };
+                            }
+
+                            if (cmd.zoomDir !== 0 && trackingConfigRef.current.autoZoom) {
+                                sendPtz('zoom', { direction: cmd.zoomDir > 0 ? 'in' : 'out', speed: cmd.zoomSpeed });
+                            }
+                        } else {
+                            if (lastTrackingCommandRef.current && (lastTrackingCommandRef.current.panDir !== 0x03 || lastTrackingCommandRef.current.tiltDir !== 0x03)) {
+                                sendPtz('move', { panDir: 0x03, tiltDir: 0x03, panSpeed: 1, tiltSpeed: 1 });
+                                sendPtz('move', { direction: 'stop' });
+                                lastTrackingCommandRef.current = { panDir: 0x03, tiltDir: 0x03, panSpeed: 0, tiltSpeed: 0 };
+                                if (trackingConfigRef.current.autoZoom) {
+                                    sendPtz('zoom', { direction: 'stop' });
+                                }
+                            }
+                        }
+                    } else {
+                        setTrackingStatus('searching');
+                        prevTargetAnchorRef.current = null;
+                        trackingStateRef.current = { ...INITIAL_TRACKING_STATE, panCooldownUntil: realTime + 200, tiltCooldownUntil: realTime + 200 };
+                        if (lastTrackingCommandRef.current && (lastTrackingCommandRef.current.panDir !== 0x03 || lastTrackingCommandRef.current.tiltDir !== 0x03)) {
+                            sendPtz('move', { panDir: 0x03, tiltDir: 0x03, panSpeed: 1, tiltSpeed: 1 });
+                            sendPtz('move', { direction: 'stop' });
+                            lastTrackingCommandRef.current = { panDir: 0x03, tiltDir: 0x03, panSpeed: 0, tiltSpeed: 0 };
+                        }
+                    }
+                } catch (e) {
+                    console.warn('[AutoTracker Loop Error]:', e);
+                }
+            }
+
+            trackingAnimationIdRef.current = requestAnimationFrame(processTrackingFrame);
+        };
+
+        trackingAnimationIdRef.current = requestAnimationFrame(processTrackingFrame);
+
+        return () => {
+            isRunning = false;
+            if (trackingAnimationIdRef.current) {
+                cancelAnimationFrame(trackingAnimationIdRef.current);
+                trackingAnimationIdRef.current = null;
+            }
+        };
+    }, [isTrackingActive, liveZoomVisca, lensMaxZoom, sendPtz]);
 
     // ========== ROI / BOX SELECTION & FRAMING LOGIC ==========
     const refreshCameraPosition = useCallback(async () => {
@@ -301,26 +621,29 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
     }, [backendUrl, cameraIp, presetSpeed, speed, roiMode]);
 
     const handleRoiPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-        if (!previewContainerRef.current) return;
+        // Apenas processa se o usuário estiver intencionalmente usando ROI Framing (segurando CTRL)
+        if (!isCtrlKeyHeld || !previewContainerRef.current) return;
+
         const target = e.target as HTMLElement;
         if (target.closest('button') || target.closest('input') || target.closest('.no-roi-drag')) {
             return;
         }
 
-        e.preventDefault();
-        try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { }
-
-        refreshCameraPosition();
-
         const rect = previewContainerRef.current.getBoundingClientRect();
         const startX = e.clientX - rect.left;
         const startY = e.clientY - rect.top;
+
+        e.preventDefault();
+        try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { }
+
+        triggerSafetyOverride('Enquadramento ROI Manual');
+        refreshCameraPosition();
 
         setIsDrawingRoi(true);
         setRoiStart({ x: startX, y: startY });
         setRoiBox(null);
         setFramingCalc(null);
-    }, [refreshCameraPosition]);
+    }, [refreshCameraPosition, isCtrlKeyHeld, triggerSafetyOverride]);
 
     const handleRoiPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
         if (!isDrawingRoi || !roiStart || !previewContainerRef.current) return;
@@ -564,6 +887,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
     const handleManchePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
         e.preventDefault();
         e.stopPropagation();
+        triggerSafetyOverride('Joystick Manual');
         clearBrakeRamp();
         clearRamp();
         try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch {}
@@ -576,7 +900,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
         const dx = e.clientX - centerX;
         const dy = e.clientY - centerY;
         updateMancheMovement(dx, dy, Math.min(rect.width, rect.height) * 0.45);
-    }, [clearBrakeRamp, updateMancheMovement]);
+    }, [clearBrakeRamp, updateMancheMovement, triggerSafetyOverride]);
 
     const handleManchePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
         if (!isDraggingManche || !mancheContainerRef.current) return;
@@ -606,21 +930,13 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
         'home': { x: 0, y: 0 },
     };
 
-    const showToast = useCallback((text: string, type: 'info' | 'success' | 'warn' = 'info') => {
-        if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-        setToastMsg({ text, type });
-        toastTimerRef.current = setTimeout(() => {
-            setToastMsg(null);
-            toastTimerRef.current = null;
-        }, 1800);
-    }, []);
-
     // ========== EASE-IN / EASE-OUT RAMP for PAN/TILT ==========
     const clearRamp = useCallback(() => {
         if (rampRef.current.interval) { clearInterval(rampRef.current.interval); rampRef.current.interval = null; }
     }, []);
 
     const handleMoveDown = useCallback((dir: string) => {
+        triggerSafetyOverride('Teclado/D-Pad');
         clearRamp();
         clearBrakeRamp();
         setActiveBtn(dir);
@@ -655,7 +971,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                 }
             }, STEP_MS);
         }
-    }, [clearRamp, clearBrakeRamp, menuMode, sendPtz]);
+    }, [clearRamp, clearBrakeRamp, menuMode, sendPtz, triggerSafetyOverride]);
 
     const handleMoveUp = useCallback(() => {
         clearRamp();
@@ -699,6 +1015,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
     }, []);
 
     const handleZoomDown = useCallback((dir: string) => {
+        triggerSafetyOverride('Zoom Manual');
         clearZoomRamp();
         setActiveBtn(`zoom-${dir}`);
         const isSuper = isAltKeyHeldRef.current;
@@ -722,7 +1039,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                 if (step >= RAMP_STEPS) { clearZoomRamp(); zoomRampRef.current.curSpeed = target; }
             }, STEP_MS);
         }
-    }, [clearZoomRamp, sendPtz]);
+    }, [clearZoomRamp, sendPtz, triggerSafetyOverride]);
 
     const handleZoomUp = useCallback(() => {
         clearZoomRamp();
@@ -748,6 +1065,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
     }, [clearZoomRamp, sendPtz]);
 
     const handleHome = useCallback(() => {
+        triggerSafetyOverride('Centralização Home');
         clearRamp();
         clearBrakeRamp();
         setActiveBtn('home');
@@ -755,21 +1073,23 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
         sendPtz('home');
         showToast('🎯 Centralizando Câmera (Home)', 'info');
         setTimeout(() => setActiveBtn(null), 600);
-    }, [clearRamp, clearBrakeRamp, sendPtz, showToast]);
+    }, [clearRamp, clearBrakeRamp, sendPtz, showToast, triggerSafetyOverride]);
 
     const handlePresetCall = useCallback((num: number) => {
+        triggerSafetyOverride(`Preset ${num}`);
         sendPtz('preset', { id: num, speed: presetSpeed });
         setActivePresetPill({ id: num, mode: 'call' });
         setTimeout(() => setActivePresetPill(null), 800);
         showToast(`📍 Chamando Posição ${num}`, 'info');
-    }, [sendPtz, presetSpeed, showToast]);
+    }, [sendPtz, presetSpeed, showToast, triggerSafetyOverride]);
 
     const handlePresetStore = useCallback((num: number) => {
+        triggerSafetyOverride(`Salvar Preset ${num}`);
         sendPtz('store-preset', { id: num });
         setActivePresetPill({ id: num, mode: 'store' });
         setTimeout(() => setActivePresetPill(null), 1200);
         showToast(`💾 Posição ${num} Salva!`, 'success');
-    }, [sendPtz, showToast]);
+    }, [sendPtz, showToast, triggerSafetyOverride]);
 
     const handlePreset = (i: number) => {
         if (saveMode) {
@@ -1156,7 +1476,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                     {toastMsg.text}
                 </div>
             )}
-            {/* Interactive Framing Layer (Sempre ativo em segundo plano via atalho CTRL) */}
+            {/* Interactive Framing & Auto-Tracking Layer */}
             <div
                 ref={previewContainerRef}
                 onPointerDown={handleRoiPointerDown}
@@ -1166,13 +1486,145 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                 style={{
                     position: 'absolute',
                     inset: 0,
-                    zIndex: (isCtrlKeyHeld || isDrawingRoi || roiBox) ? 10 : 0,
-                    pointerEvents: (isCtrlKeyHeld || isDrawingRoi || roiBox) ? 'auto' : 'none',
+                    zIndex: (isCtrlKeyHeld || isDrawingRoi) ? 15 : 2,
+                    pointerEvents: (isCtrlKeyHeld || isDrawingRoi) ? 'auto' : 'none',
                     cursor: (isCtrlKeyHeld || isDrawingRoi) ? 'crosshair' : 'default',
                     touchAction: 'none',
                     userSelect: 'none'
                 }}
             >
+                {/* ========== AUTO-TRACKING VISUAL HUD OVERLAY ========== */}
+                {(isTrackingActive || showTrackingGuides) && (
+                    <>
+                        {/* Deadzone Guide Box */}
+                        {showTrackingGuides && (
+                            <div
+                                style={{
+                                    position: 'absolute',
+                                    left: `${(0.50 - trackingConfig.deadzoneX / 2) * 100}%`,
+                                    top: `${(trackingConfig.headroomRatio - trackingConfig.deadzoneY / 2) * 100}%`,
+                                    width: `${trackingConfig.deadzoneX * 100}%`,
+                                    height: `${trackingConfig.deadzoneY * 100}%`,
+                                    border: '1px dashed rgba(0, 229, 255, 0.6)',
+                                    background: 'rgba(0, 229, 255, 0.04)',
+                                    pointerEvents: 'none',
+                                    borderRadius: '4px',
+                                    zIndex: 2
+                                }}
+                            >
+                                <span style={{ position: 'absolute', top: 2, left: 4, fontSize: '8px', color: '#00e5ff', fontWeight: 'bold' }}>DEADZONE</span>
+                            </div>
+                        )}
+
+                        {/* Headroom Target Line */}
+                        {showTrackingGuides && (
+                            <div
+                                style={{
+                                    position: 'absolute',
+                                    left: 0,
+                                    right: 0,
+                                    top: `${trackingConfig.headroomRatio * 100}%`,
+                                    borderTop: '1px dashed rgba(255, 235, 59, 0.6)',
+                                    pointerEvents: 'none',
+                                    zIndex: 2
+                                }}
+                            >
+                                <span style={{ position: 'absolute', right: 6, top: -14, fontSize: '8px', color: '#ffeb3b', fontWeight: 'bold', background: 'rgba(0,0,0,0.6)', padding: '1px 4px', borderRadius: '2px' }}>
+                                    HEADROOM: {Math.round(trackingConfig.headroomRatio * 100)}%
+                                </span>
+                            </div>
+                        )}
+
+                        {/* Tracked Persons Bounding Boxes */}
+                        {trackedPersons.map(person => {
+                            const isTarget = activeTarget && activeTarget.id === person.id;
+                            const isLocked = lockedTargetId === person.id;
+                            const strokeColor = isTarget ? (isLocked ? '#00e676' : '#00e5ff') : '#ffeb3b';
+                            const bgColor = isTarget ? (isLocked ? 'rgba(0, 230, 118, 0.12)' : 'rgba(0, 229, 255, 0.08)') : 'rgba(255, 235, 59, 0.05)';
+
+                            return (
+                                <div
+                                    key={person.id}
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (lockedTargetId === person.id) {
+                                            setLockedTargetId(null);
+                                            showToast('🔓 Alvo Destravado (Modo Automático)', 'info');
+                                        } else {
+                                            setLockedTargetId(person.id);
+                                            showToast(`🔒 Alvo ${person.id} Travado!`, 'success');
+                                        }
+                                    }}
+                                    style={{
+                                        position: 'absolute',
+                                        left: `${person.bbox.x * 100}%`,
+                                        top: `${person.bbox.y * 100}%`,
+                                        width: `${person.bbox.width * 100}%`,
+                                        height: `${person.bbox.height * 100}%`,
+                                        border: `2px solid ${strokeColor}`,
+                                        background: bgColor,
+                                        borderRadius: '6px',
+                                        cursor: 'pointer',
+                                        pointerEvents: 'auto',
+                                        zIndex: isTarget ? 6 : 4,
+                                        boxShadow: isTarget ? `0 0 14px ${strokeColor}66` : 'none',
+                                        transition: 'all 0.1s ease-out'
+                                    }}
+                                    title="Clique para travar / destravar este apresentador"
+                                >
+                                    {/* Corner Accents */}
+                                    <div style={{ position: 'absolute', top: -2, left: -2, width: 6, height: 6, borderTop: `2px solid #fff`, borderLeft: `2px solid #fff` }} />
+                                    <div style={{ position: 'absolute', top: -2, right: -2, width: 6, height: 6, borderTop: `2px solid #fff`, borderRight: `2px solid #fff` }} />
+                                    <div style={{ position: 'absolute', bottom: -2, left: -2, width: 6, height: 6, borderBottom: `2px solid #fff`, borderLeft: `2px solid #fff` }} />
+                                    <div style={{ position: 'absolute', bottom: -2, right: -2, width: 6, height: 6, borderBottom: `2px solid #fff`, borderRight: `2px solid #fff` }} />
+
+                                    {/* Head / Chest Anchor Point Indicator */}
+                                    {person.headPoint && (
+                                        <div
+                                            style={{
+                                                position: 'absolute',
+                                                left: `${((person.headPoint.x - person.bbox.x) / person.bbox.width) * 100}%`,
+                                                top: `${((person.headPoint.y - person.bbox.y) / person.bbox.height) * 100}%`,
+                                                transform: 'translate(-50%, -50%)',
+                                                width: 8,
+                                                height: 8,
+                                                borderRadius: '50%',
+                                                background: strokeColor,
+                                                boxShadow: `0 0 8px ${strokeColor}`,
+                                                pointerEvents: 'none'
+                                            }}
+                                        />
+                                    )}
+
+                                    {/* Status Badge */}
+                                    <div
+                                        style={{
+                                            position: 'absolute',
+                                            top: -20,
+                                            left: '50%',
+                                            transform: 'translateX(-50%)',
+                                            background: strokeColor,
+                                            color: '#000',
+                                            padding: '1px 6px',
+                                            borderRadius: '3px',
+                                            fontSize: '9px',
+                                            fontWeight: '900',
+                                            whiteSpace: 'nowrap',
+                                            boxShadow: '0 2px 6px rgba(0,0,0,0.7)',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '3px'
+                                        }}
+                                    >
+                                        {isLocked ? <UserCheck size={10} strokeWidth={3} /> : <User size={10} strokeWidth={3} />}
+                                        {isTarget ? (isLocked ? `ALVO [TRAVADO #${person.id}]` : `ALVO ATIVO #${person.id}`) : `PESSOA #${person.id}`}
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </>
+                )}
+
                 {/* Helper Hint Badge when holding CTRL and idle */}
                 {isCtrlKeyHeld && !roiBox && !isDrawingRoi && (
                     <div style={{
@@ -1349,11 +1801,46 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
             </div>
 
             {/* Top Bar */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '4px 8px', background: `rgba(10,10,10,${Math.min(0.75, (btnOpacity / 100) * 0.8 + 0.2)})`, backdropFilter: btnOpacity > 0 ? 'blur(4px)' : 'none', zIndex: 5, borderBottom: '1px solid rgba(255,255,255,0.1)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '4px 8px', background: `rgba(10,10,10,${Math.min(0.75, (btnOpacity / 100) * 0.8 + 0.2)})`, backdropFilter: btnOpacity > 0 ? 'blur(4px)' : 'none', zIndex: 50, borderBottom: '1px solid rgba(255,255,255,0.1)', position: 'relative' }}>
                 <div style={{ fontSize: '10px', display: 'flex', alignItems: 'center', gap: '4px', color: connected ? '#4caf50' : '#f44336', fontWeight: 'bold' }}>
                     <Activity size={11} /> {connected ? 'ONLINE' : 'OFFLINE'}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+
+                    {/* Auto-Tracking Button & Status Indicator */}
+                    <button
+                        onClick={toggleAutoTracking}
+                        disabled={trackingStatus === 'loading'}
+                        style={{
+                            background: isTrackingActive
+                                ? (trackingStatus === 'paused' ? '#ff9800' : '#00e676')
+                                : (trackingStatus === 'loading' ? '#ff9800' : '#2a2a2a'),
+                            color: isTrackingActive ? '#000' : '#fff',
+                            border: isTrackingActive ? '1px solid #fff' : '1px solid rgba(255,255,255,0.25)',
+                            fontSize: '9px',
+                            padding: '2px 8px',
+                            borderRadius: '3px',
+                            cursor: 'pointer',
+                            fontWeight: '900',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            boxShadow: isTrackingActive ? (trackingStatus === 'paused' ? '0 0 10px rgba(255,152,0,0.8)' : '0 0 12px rgba(0,230,118,0.9)') : 'none',
+                            transition: 'all 0.2s ease',
+                            animation: (isTrackingActive && trackingStatus === 'tracking') ? 'pulse 1.2s infinite' : 'none'
+                        }}
+                        title={isTrackingActive ? "Desativar Auto-Tracking de Apresentador" : "Ativar Rastreamento Inteligente de Pessoas (IA Browser/CPU)"}
+                    >
+                        {isTrackingActive ? (
+                            trackingStatus === 'paused' ? (
+                                <><ShieldAlert size={11} strokeWidth={3} /> PAUSADO</>
+                            ) : (
+                                <><Sparkles size={11} strokeWidth={3} /> TRACK: ON</>
+                            )
+                        ) : (
+                            <><Target size={11} /> AUTO-TRACK</>
+                        )}
+                    </button>
 
                     <button
                         onClick={() => {
@@ -1405,7 +1892,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
             </div>
 
             {/* Tabs */}
-            <div style={{ display: 'flex', borderBottom: '1px solid rgba(255,255,255,0.1)', background: `rgba(20,20,20,${Math.min(0.85, (btnOpacity / 100) * 0.9 + 0.1)})`, backdropFilter: btnOpacity > 0 ? 'blur(4px)' : 'none', zIndex: 5 }}>
+            <div style={{ display: 'flex', borderBottom: '1px solid rgba(255,255,255,0.1)', background: `rgba(20,20,20,${Math.min(0.85, (btnOpacity / 100) * 0.9 + 0.1)})`, backdropFilter: btnOpacity > 0 ? 'blur(4px)' : 'none', zIndex: 45, position: 'relative' }}>
                 <TabButton active={activeTab === 'move'} onClick={() => setActiveTab('move')} icon={<Crosshair size={16} />} label="PTZ" />
                 <TabButton active={activeTab === 'image'} onClick={() => setActiveTab('image')} icon={<Aperture size={16} />} label="IMG" />
                 <TabButton active={activeTab === 'settings'} onClick={() => setActiveTab('settings')} icon={<Settings size={16} />} label="CFG" />
@@ -1413,7 +1900,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
 
             {/* === MOVE TAB === */}
             {activeTab === 'move' && (
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '5px', zIndex: 1, gap: '5px', overflowY: 'auto', position: 'relative' }}>
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '5px', zIndex: 40, gap: '5px', overflowY: 'auto', position: 'relative' }}>
                     {/* Controls Container with smooth show/hide transitions for line icons */}
                     <div style={{
                         flex: 1, display: 'flex', flexDirection: 'column', gap: '5px',
@@ -1870,6 +2357,219 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
 
                     <ControlGroup label="CAMERA IP (VISCA / WS)" icon={<Crosshair size={12} />}>
                         <input type="text" placeholder="IP da Câmera (ex: 192.168.5.163)" value={cameraIp} onChange={e => setCameraIp(e.target.value)} style={{ padding: '8px', background: '#333', color: '#fff', border: '1px solid #555', borderRadius: '4px' }} />
+                    </ControlGroup>
+
+                    <ControlGroup label="🎯 AUTO-TRACKING DE PESSOAS & PALESTRANTE (IA)" icon={<UserCheck size={12} />}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                            {/* Toggle Master */}
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#222', padding: '8px 10px', borderRadius: '4px' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    <div style={{
+                                        width: 10,
+                                        height: 10,
+                                        borderRadius: '50%',
+                                        background: isTrackingActive ? '#00e676' : '#666',
+                                        boxShadow: isTrackingActive ? '0 0 8px #00e676' : 'none'
+                                    }} />
+                                    <span style={{ fontSize: '11px', fontWeight: 'bold', color: isTrackingActive ? '#00e676' : '#bbb' }}>
+                                        {isTrackingActive ? `RASTREAMENTO ATIVO (${trackingStatus.toUpperCase()})` : 'RASTREAMENTO DESLIGADO'}
+                                    </span>
+                                </div>
+                                <button
+                                    onClick={toggleAutoTracking}
+                                    style={{
+                                        padding: '4px 12px',
+                                        background: isTrackingActive ? '#d32f2f' : '#2e7d32',
+                                        color: '#fff',
+                                        border: 'none',
+                                        borderRadius: '3px',
+                                        fontSize: '10px',
+                                        fontWeight: 'bold',
+                                        cursor: 'pointer',
+                                        transition: 'all 0.2s ease'
+                                    }}
+                                >
+                                    {isTrackingActive ? 'DESLIGAR' : 'ATIVAR RASTREAMENTO'}
+                                </button>
+                            </div>
+
+                            {/* Tracking Mode */}
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                <span style={{ fontSize: '10px', color: '#bbb' }}>🎥 Modo de Rastreamento PTZ:</span>
+                                <div className="ccu-row">
+                                    <OptionBtn
+                                        label="↔️ Pan Horizontal (Seguro / Solo)"
+                                        onClick={() => setTrackingConfig(c => ({ ...c, mode: 'pan_only' }))}
+                                        tooltip="Segue o apresentador para esquerda/direita mantendo o tilt travado (Evita olhar pro teto ou chão)"
+                                    />
+                                    <OptionBtn
+                                        label="🔄 Pan + Tilt Suave"
+                                        onClick={() => setTrackingConfig(c => ({ ...c, mode: 'pan_tilt' }))}
+                                        tooltip="Rastreamento bidirecional completo com tilt ultra-suave"
+                                    />
+                                </div>
+                            </div>
+
+                            {/* Anchor Point Mode */}
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                <span style={{ fontSize: '10px', color: '#bbb' }}>🎯 Ponto Âncora de Enquadramento:</span>
+                                <div className="ccu-row">
+                                    <OptionBtn
+                                        label="👤 Peito/Tronco (Estável)"
+                                        onClick={() => setTrackingConfig(c => ({ ...c, anchorMode: 'chest', headroomRatio: 0.42 }))}
+                                        tooltip="Enquadra na altura do peito. Mantém corpo e cabeça estáveis sem olhar pro teto"
+                                    />
+                                    <OptionBtn
+                                        label="👁️ Rosto/Olhos"
+                                        onClick={() => setTrackingConfig(c => ({ ...c, anchorMode: 'head', headroomRatio: 0.28 }))}
+                                        tooltip="Enquadra diretamente no nariz/olhos do apresentador"
+                                    />
+                                    <OptionBtn
+                                        label="📏 Centro do Corpo"
+                                        onClick={() => setTrackingConfig(c => ({ ...c, anchorMode: 'center', headroomRatio: 0.50 }))}
+                                        tooltip="Centraliza a caixa inteira do corpo no meio exato da tela (50%)"
+                                    />
+                                </div>
+                            </div>
+
+                            {/* Invert Axis Switches */}
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#1c1c1c', padding: '6px 8px', borderRadius: '4px' }}>
+                                <span style={{ fontSize: '10px', color: '#bbb' }}>Inversão de Direção dos Motores:</span>
+                                <div style={{ display: 'flex', gap: '6px' }}>
+                                    <button
+                                        onClick={() => setTrackingConfig(c => ({ ...c, tiltInvert: !c.tiltInvert }))}
+                                        style={{
+                                            padding: '4px 8px',
+                                            background: trackingConfig.tiltInvert ? '#ff9800' : '#333',
+                                            color: '#fff',
+                                            border: '1px solid rgba(255,255,255,0.2)',
+                                            borderRadius: '3px',
+                                            fontSize: '9px',
+                                            fontWeight: 'bold',
+                                            cursor: 'pointer'
+                                        }}
+                                        title="Inverte a direção de subida e descida (Tilt)"
+                                    >
+                                        {trackingConfig.tiltInvert ? '↕️ TILT INVERTIDO' : '↕️ TILT NORMAL'}
+                                    </button>
+                                    <button
+                                        onClick={() => setTrackingConfig(c => ({ ...c, panInvert: !c.panInvert }))}
+                                        style={{
+                                            padding: '4px 8px',
+                                            background: trackingConfig.panInvert ? '#ff9800' : '#333',
+                                            color: '#fff',
+                                            border: '1px solid rgba(255,255,255,0.2)',
+                                            borderRadius: '3px',
+                                            fontSize: '9px',
+                                            fontWeight: 'bold',
+                                            cursor: 'pointer'
+                                        }}
+                                        title="Inverte a direção de esquerda e direita (Pan)"
+                                    >
+                                        {trackingConfig.panInvert ? '↔️ PAN INVERTIDO' : '↔️ PAN NORMAL'}
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* Deadzone */}
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px' }}>
+                                    <span style={{ color: '#bbb' }}>↔️ Zona Morta (Tolerância sem Movimento):</span>
+                                    <span style={{ color: '#00e5ff', fontWeight: 'bold' }}>{Math.round(trackingConfig.deadzoneX * 100)}%</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min="6"
+                                    max="35"
+                                    step="1"
+                                    value={Math.round(trackingConfig.deadzoneX * 100)}
+                                    onChange={e => setTrackingConfig(c => ({ ...c, deadzoneX: parseInt(e.target.value) / 100, deadzoneY: parseInt(e.target.value) / 100 }))}
+                                    style={{ width: '100%', height: '4px', accentColor: '#00e5ff', cursor: 'pointer' }}
+                                />
+                                <div className="ccu-row" style={{ marginTop: '2px' }}>
+                                    <OptionBtn label="8% (Sensível)" onClick={() => setTrackingConfig(c => ({ ...c, deadzoneX: 0.08, deadzoneY: 0.08 }))} />
+                                    <OptionBtn label="14% (Padrão TV)" onClick={() => setTrackingConfig(c => ({ ...c, deadzoneX: 0.14, deadzoneY: 0.14 }))} />
+                                    <OptionBtn label="20% (Estável)" onClick={() => setTrackingConfig(c => ({ ...c, deadzoneX: 0.20, deadzoneY: 0.20 }))} />
+                                    <OptionBtn label="28% (Firme)" onClick={() => setTrackingConfig(c => ({ ...c, deadzoneX: 0.28, deadzoneY: 0.28 }))} />
+                                </div>
+                            </div>
+
+                            {/* Altura Vertical / Headroom */}
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px' }}>
+                                    <span style={{ color: '#bbb' }}>📏 Posição Vertical do Enquadramento:</span>
+                                    <span style={{ color: '#ffeb3b', fontWeight: 'bold' }}>{Math.round(trackingConfig.headroomRatio * 100)}% da tela</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min="20"
+                                    max="60"
+                                    step="1"
+                                    value={Math.round(trackingConfig.headroomRatio * 100)}
+                                    onChange={e => setTrackingConfig(c => ({ ...c, headroomRatio: parseInt(e.target.value) / 100 }))}
+                                    style={{ width: '100%', height: '4px', accentColor: '#ffeb3b', cursor: 'pointer' }}
+                                />
+                                <div className="ccu-row" style={{ marginTop: '2px' }}>
+                                    <OptionBtn label="28% (Close Rosto)" onClick={() => setTrackingConfig(c => ({ ...c, headroomRatio: 0.28 }))} />
+                                    <OptionBtn label="42% (Padrão Americano)" onClick={() => setTrackingConfig(c => ({ ...c, headroomRatio: 0.42 }))} />
+                                    <OptionBtn label="50% (Centro Morto)" onClick={() => setTrackingConfig(c => ({ ...c, headroomRatio: 0.50 }))} />
+                                </div>
+                            </div>
+
+                            {/* Sensibilidade Pan/Tilt */}
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px' }}>
+                                    <span style={{ color: '#bbb' }}>⚡ Sensibilidade de Movimento (Velocidade):</span>
+                                    <span style={{ color: '#00e676', fontWeight: 'bold' }}>Nível {trackingConfig.panSensitivity} / 10</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min="1"
+                                    max="10"
+                                    step="1"
+                                    value={trackingConfig.panSensitivity}
+                                    onChange={e => setTrackingConfig(c => ({ ...c, panSensitivity: parseInt(e.target.value), tiltSensitivity: parseInt(e.target.value) }))}
+                                    style={{ width: '100%', height: '4px', accentColor: '#00e676', cursor: 'pointer' }}
+                                />
+                            </div>
+
+                            {/* Suavização Cinemática */}
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px' }}>
+                                    <span style={{ color: '#bbb' }}>🌊 Amortecimento / Suavização (Cinemático):</span>
+                                    <span style={{ color: '#ab47bc', fontWeight: 'bold' }}>{Math.round(trackingConfig.smoothing * 100)}%</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min="10"
+                                    max="90"
+                                    step="5"
+                                    value={Math.round(trackingConfig.smoothing * 100)}
+                                    onChange={e => setTrackingConfig(c => ({ ...c, smoothing: parseInt(e.target.value) / 100 }))}
+                                    style={{ width: '100%', height: '4px', accentColor: '#ab47bc', cursor: 'pointer' }}
+                                />
+                            </div>
+
+                            {/* Guias Visuais Overlay */}
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#222', padding: '6px 8px', borderRadius: '4px', marginTop: '2px' }}>
+                                <span style={{ fontSize: '10px', color: '#bbb' }}>Exibir Linhas de Guia no Preview:</span>
+                                <button
+                                    onClick={() => setShowTrackingGuides(!showTrackingGuides)}
+                                    style={{
+                                        padding: '4px 8px',
+                                        background: showTrackingGuides ? '#00e5ff' : '#444',
+                                        color: showTrackingGuides ? '#000' : '#fff',
+                                        border: 'none',
+                                        borderRadius: '3px',
+                                        fontSize: '9px',
+                                        fontWeight: 'bold',
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    {showTrackingGuides ? '✓ GUIAS VISÍVEIS' : 'OCULTAR GUIAS'}
+                                </button>
+                            </div>
+                        </div>
                     </ControlGroup>
 
                     <ControlGroup label="CALIBRAÇÃO DE LENTE & ENQUADRAMENTO INTELIGENTE" icon={<Target size={12} />}>
