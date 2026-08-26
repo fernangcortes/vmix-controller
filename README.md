@@ -440,9 +440,10 @@ O `PTZWidget` transforma o teclado numérico em uma mesa de manche ergonômica:
 |---|---|---|
 | `8` / `2` / `4` / `6` | **Manche Ortogonal** | Cima, Baixo, Esquerda, Direita com aceleração progressiva e desaceleração suave (brake). |
 | `7` / `9` / `1` / `3` | **Manche Diagonal** | Diagonais diretas (Up-Left, Up-Right, Down-Left, Down-Right) ou combinações (`8`+`6`, `8`+`4`, `2`+`6`, `2`+`4`). |
+| `Alt` *(segurado ou no meio do movimento)* | **⚡ Super-Velocidade (Turbo)** | Acelera o movimento (Pan/Tilt/Zoom) instantaneamente para a velocidade máxima da câmera (**Max 24**). Ao soltar o `Alt`, o movimento continua na velocidade marcada sem interrupção. |
 | `5` | **Centralizar (Home)** | Centraliza Pan e Tilt via comando nativo VISCA Home (`81 01 06 04 FF`), zera o manche e ilumina a mira central. |
-| `+` (`NumpadAdd`) | **Zoom In** | Aproximação contínua da imagem com rampa de velocidade. |
-| `-` (`NumpadSubtract`) | **Zoom Out** | Afastamento contínuo da imagem com rampa de velocidade. |
+| `+` (`NumpadAdd`) | **Zoom In** | Aproximação contínua da imagem com rampa de velocidade (e Super-Velocidade com `Alt`). |
+| `-` (`NumpadSubtract`) | **Zoom Out** | Afastamento contínuo da imagem com rampa de velocidade (e Super-Velocidade com `Alt`). |
 | `Ctrl + [1..9]` | **Chamar Posição** | Chama a posição salva (Preset 1 a 9) com toast no HUD (`📍 Chamando Posição X`). |
 | `Shift + [1..9]` <br> *ou* `Ctrl + Shift + [1..9]` | **Salvar Posição** | Grava a posição e o zoom atual no slot 1 a 9 com confirmação no HUD (`💾 Posição X Salva!`). |
 

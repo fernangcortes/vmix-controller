@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Save, Menu, Activity, Crosshair, Sun, Eye, EyeOff, Settings, Aperture, Video, Clock, Layers, Sliders, RefreshCw, Disc, Target, Crop, Check, X, Maximize2 } from 'lucide-react';
+import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Save, Menu, Activity, Crosshair, Sun, Eye, EyeOff, Settings, Aperture, Video, Clock, Layers, Sliders, RefreshCw, Disc, Target, Check, X, Maximize2 } from 'lucide-react';
 import { calculateRoiFraming, calculateTapToCenter, getStrict16x9Box, getVideoViewportBounds, viscaZoomToMagnification, SelectionBox, ViewportBounds, RoiFramingResult, LensConfig, DEFAULT_LENS_CONFIG } from '../utils/ptzMath';
 
 declare const Wfs: any; // Loaded globally from /wfs.js
@@ -19,6 +19,14 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
     const [saveMode, setSaveMode] = useState(false);
     const [menuMode, setMenuMode] = useState(false);
     const [speed, setSpeed] = useState(12);
+    const speedRef = useRef(speed);
+    speedRef.current = speed;
+
+    const [isAltKeyHeld, setIsAltKeyHeld] = useState(false);
+    const isAltKeyHeldRef = useRef(false);
+    isAltKeyHeldRef.current = isAltKeyHeld;
+    const manchePuckOffsetRef = useRef<{ dx: number; dy: number; maxRadius: number } | null>(null);
+
     const [presetSpeed, setPresetSpeed] = useState(8);
     const [brakeMs, setBrakeMs] = useState<number>(() => {
         const saved = localStorage.getItem(`ptz_brake_ms_${id}`);
@@ -31,11 +39,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
     const [connected, setConnected] = useState(true);
     const [activeBtn, setActiveBtn] = useState<string | null>(null);
 
-    // ROI Framing States
-    const [roiActive, setRoiActive] = useState<boolean>(() => {
-        const saved = localStorage.getItem(`ptz_roi_active_${id}`);
-        return saved !== null ? saved === 'true' : false;
-    });
+    // Framing States
     const [roiMode, setRoiMode] = useState<'confirm' | 'direct'>(() => {
         const saved = localStorage.getItem(`ptz_roi_mode_${id}`);
         return (saved as any) || 'confirm';
@@ -171,10 +175,6 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
     useEffect(() => {
         localStorage.setItem(`ptz_preview_contrast_${id}`, String(previewContrast));
     }, [previewContrast, id]);
-
-    useEffect(() => {
-        localStorage.setItem(`ptz_roi_active_${id}`, String(roiActive));
-    }, [roiActive, id]);
 
     useEffect(() => {
         localStorage.setItem(`ptz_roi_mode_${id}`, roiMode);
@@ -446,6 +446,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
 
     // ========== VIRTUAL JOYSTICK ("MANCHE") LOGIC ==========
     const stopManche = useCallback(() => {
+        manchePuckOffsetRef.current = null;
         if (mancheIntervalRef.current) {
             clearInterval(mancheIntervalRef.current);
             mancheIntervalRef.current = null;
@@ -502,7 +503,8 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
         }, STEP_INTERVAL_MS);
     }, [sendPtz, brakeMs, clearBrakeRamp]);
 
-    const updateMancheMovement = useCallback((dx: number, dy: number, maxRadius = 40) => {
+    const updateMancheMovement = useCallback((dx: number, dy: number, maxRadius = 40, overrideSuper?: boolean) => {
+        manchePuckOffsetRef.current = { dx, dy, maxRadius };
         const dist = Math.hypot(dx, dy);
         const clampedDist = Math.min(dist, maxRadius);
         const angle = Math.atan2(dy, dx);
@@ -530,8 +532,12 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
         const panDir = absX < axisThreshold ? 0x03 : (normX < 0 ? 0x01 : 0x02); // 1=Left, 2=Right, 3=Stop
         const tiltDir = absY < axisThreshold ? 0x03 : (normY < 0 ? 0x01 : 0x02); // 1=Up, 2=Down, 3=Stop
 
-        const panSpeed = Math.max(1, Math.min(24, Math.round(absX * speed)));
-        const tiltSpeed = Math.max(1, Math.min(20, Math.round(absY * (speed * (20 / 24)))));
+        const isSuper = overrideSuper !== undefined ? overrideSuper : isAltKeyHeldRef.current;
+        const effectivePanMax = isSuper ? 24 : speedRef.current;
+        const effectiveTiltMax = isSuper ? 20 : (speedRef.current * (20 / 24));
+
+        const panSpeed = Math.max(1, Math.min(24, Math.round(absX * effectivePanMax)));
+        const tiltSpeed = Math.max(1, Math.min(20, Math.round(absY * effectiveTiltMax)));
 
         const cmd = { panDir, tiltDir, panSpeed, tiltSpeed };
         mancheCommandRef.current = cmd;
@@ -553,7 +559,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                 }
             }, 85);
         }
-    }, [sendPtz, speed]);
+    }, [sendPtz]);
 
     const handleManchePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
         e.preventDefault();
@@ -621,28 +627,35 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
         if (dirPuckMap[dir]) {
             setManchePos(dirPuckMap[dir]);
         }
-        const target = menuMode ? 1 : speed;
+        const isSuper = isAltKeyHeldRef.current;
+        const target = isSuper ? 24 : (menuMode ? 1 : speedRef.current);
         rampRef.current.dir = dir;
-        let step = 0;
-        // Send first command immediately at speed 1
-        sendPtz('move', { direction: dir, speed: 1 });
-        rampRef.current.curSpeed = 1;
 
-        rampRef.current.interval = setInterval(() => {
-            step++;
-            const t = Math.min(step / RAMP_STEPS, 1);
-            const eased = t * t; // quadratic ease-in: slow start, fast end
-            const s = Math.max(1, Math.round(1 + eased * (target - 1)));
-            rampRef.current.curSpeed = s;
-            sendPtz('move', { direction: dir, speed: s });
-            if (step >= RAMP_STEPS) {
-                clearRamp();
-                // Final at exact target
-                sendPtz('move', { direction: dir, speed: target });
-                rampRef.current.curSpeed = target;
-            }
-        }, STEP_MS);
-    }, [clearRamp, clearBrakeRamp, menuMode, speed, sendPtz]);
+        if (isSuper) {
+            rampRef.current.curSpeed = 24;
+            sendPtz('move', { direction: dir, speed: 24 });
+        } else {
+            let step = 0;
+            // Send first command immediately at speed 1
+            sendPtz('move', { direction: dir, speed: 1 });
+            rampRef.current.curSpeed = 1;
+
+            rampRef.current.interval = setInterval(() => {
+                step++;
+                const t = Math.min(step / RAMP_STEPS, 1);
+                const eased = t * t; // quadratic ease-in: slow start, fast end
+                const s = Math.max(1, Math.round(1 + eased * (target - 1)));
+                rampRef.current.curSpeed = s;
+                sendPtz('move', { direction: dir, speed: s });
+                if (step >= RAMP_STEPS) {
+                    clearRamp();
+                    // Final at exact target
+                    sendPtz('move', { direction: dir, speed: target });
+                    rampRef.current.curSpeed = target;
+                }
+            }, STEP_MS);
+        }
+    }, [clearRamp, clearBrakeRamp, menuMode, sendPtz]);
 
     const handleMoveUp = useCallback(() => {
         clearRamp();
@@ -688,21 +701,28 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
     const handleZoomDown = useCallback((dir: string) => {
         clearZoomRamp();
         setActiveBtn(`zoom-${dir}`);
-        const target = Math.min(7, Math.ceil(speed / 3));
+        const isSuper = isAltKeyHeldRef.current;
+        const target = isSuper ? 7 : Math.min(7, Math.ceil(speedRef.current / 3));
         zoomRampRef.current.dir = dir;
-        let step = 0;
-        sendPtz('zoom', { direction: dir, speed: 1 });
-        zoomRampRef.current.curSpeed = 1;
 
-        zoomRampRef.current.interval = setInterval(() => {
-            step++;
-            const t = Math.min(step / RAMP_STEPS, 1);
-            const s = Math.max(1, Math.round(1 + t * t * (target - 1)));
-            zoomRampRef.current.curSpeed = s;
-            sendPtz('zoom', { direction: dir, speed: s });
-            if (step >= RAMP_STEPS) { clearZoomRamp(); zoomRampRef.current.curSpeed = target; }
-        }, STEP_MS);
-    }, [clearZoomRamp, speed, sendPtz]);
+        if (isSuper) {
+            zoomRampRef.current.curSpeed = 7;
+            sendPtz('zoom', { direction: dir, speed: 7 });
+        } else {
+            let step = 0;
+            sendPtz('zoom', { direction: dir, speed: 1 });
+            zoomRampRef.current.curSpeed = 1;
+
+            zoomRampRef.current.interval = setInterval(() => {
+                step++;
+                const t = Math.min(step / RAMP_STEPS, 1);
+                const s = Math.max(1, Math.round(1 + t * t * (target - 1)));
+                zoomRampRef.current.curSpeed = s;
+                sendPtz('zoom', { direction: dir, speed: s });
+                if (step >= RAMP_STEPS) { clearZoomRamp(); zoomRampRef.current.curSpeed = target; }
+            }, STEP_MS);
+        }
+    }, [clearZoomRamp, sendPtz]);
 
     const handleZoomUp = useCallback(() => {
         clearZoomRamp();
@@ -787,6 +807,35 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
         return null;
     }, []);
 
+    // Helper: Dynamic speed switcher during ongoing movement (Super-Speed Turbo on/off)
+    const applySpeedChange = useCallback((isSuper: boolean) => {
+        // 1. Directional movement in progress (Pan/Tilt via Numpad or UI button)
+        const activeDir = rampRef.current.dir || resolveDirectionFromKeys(activePtzKeysRef.current);
+        if (activeDir) {
+            clearRamp();
+            const targetSpeed = isSuper ? 24 : (menuMode ? 1 : speedRef.current);
+            rampRef.current.curSpeed = targetSpeed;
+            rampRef.current.dir = activeDir;
+            sendPtz('move', { direction: activeDir, speed: targetSpeed });
+        }
+
+        // 2. Zoom movement in progress (Zoom In/Out via Numpad or UI button)
+        const activeZoomDir = zoomRampRef.current.dir || (activePtzKeysRef.current.has('zoom-in') ? 'in' : activePtzKeysRef.current.has('zoom-out') ? 'out' : null);
+        if (activeZoomDir) {
+            clearZoomRamp();
+            const targetZoomSpeed = isSuper ? 7 : Math.min(7, Math.ceil(speedRef.current / 3));
+            zoomRampRef.current.curSpeed = targetZoomSpeed;
+            zoomRampRef.current.dir = activeZoomDir;
+            sendPtz('zoom', { direction: activeZoomDir, speed: targetZoomSpeed });
+        }
+
+        // 3. Virtual Joystick ("Manche") currently being dragged
+        if (isDraggingManche && manchePuckOffsetRef.current) {
+            const { dx, dy, maxRadius } = manchePuckOffsetRef.current;
+            updateMancheMovement(dx, dy, maxRadius, isSuper);
+        }
+    }, [clearRamp, clearZoomRamp, resolveDirectionFromKeys, menuMode, sendPtz, isDraggingManche, updateMancheMovement]);
+
     // Helper: Extract numeric slot from key event (handles Numpad, Digits, shifted Numpad keys & symbols)
     const extractNumberFromKey = useCallback((e: KeyboardEvent): number | null => {
         const codeMap: Record<string, number> = {
@@ -833,6 +882,17 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                             (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT' || activeEl.isContentEditable));
             if (isInput) return;
 
+            // Handle Alt keydown for Super-Speed (Turbo Max 24)
+            if (e.key === 'Alt' || e.code === 'AltLeft' || e.code === 'AltRight') {
+                e.preventDefault();
+                if (!isAltKeyHeldRef.current) {
+                    isAltKeyHeldRef.current = true;
+                    setIsAltKeyHeld(true);
+                    applySpeedChange(true);
+                }
+                return;
+            }
+
             const isCtrl = e.ctrlKey || e.metaKey;
             const isShift = e.shiftKey;
 
@@ -856,8 +916,8 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                 }
             }
 
-            // 2. DIRECTIONAL & ZOOM KEYPAD (Only when not holding Ctrl, Shift, or Alt)
-            if (isCtrl || isShift || e.altKey) return;
+            // 2. DIRECTIONAL & ZOOM KEYPAD (Only when not holding Ctrl or Shift - Alt is allowed for super-speed)
+            if (isCtrl || isShift) return;
 
             // Zoom In: NumpadAdd or '+'
             if (e.code === 'NumpadAdd' || e.key === '+') {
@@ -918,6 +978,17 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                 setIsCtrlKeyHeld(false);
             }
 
+            // Handle Alt keyup (Release Super-Speed and resume at marked speed)
+            if (e.key === 'Alt' || e.code === 'AltLeft' || e.code === 'AltRight') {
+                e.preventDefault();
+                if (isAltKeyHeldRef.current) {
+                    isAltKeyHeldRef.current = false;
+                    setIsAltKeyHeld(false);
+                    applySpeedChange(false);
+                }
+                return;
+            }
+
             // Zoom In release
             if (e.code === 'NumpadAdd' || e.key === '+') {
                 activePtzKeysRef.current.delete('zoom-in');
@@ -951,6 +1022,8 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
 
         const handleBlur = () => {
             setIsCtrlKeyHeld(false);
+            isAltKeyHeldRef.current = false;
+            setIsAltKeyHeld(false);
             if (activePtzKeysRef.current.size > 0) {
                 activePtzKeysRef.current.clear();
                 handleMoveUp();
@@ -966,7 +1039,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
             window.removeEventListener('keyup', handleKeyUp);
             window.removeEventListener('blur', handleBlur);
         };
-    }, [handleMoveDown, handleMoveUp, handleZoomDown, handleZoomUp, handleHome, handlePresetCall, handlePresetStore, extractNumberFromKey, resolveDirectionFromKeys]);
+    }, [handleMoveDown, handleMoveUp, handleZoomDown, handleZoomUp, handleHome, handlePresetCall, handlePresetStore, extractNumberFromKey, resolveDirectionFromKeys, applySpeedChange]);
 
     const handleMenu = (action: string) => sendPtz('menu', { action });
     const handleFocus = (mode: string, direction?: string) => sendPtz('focus', { mode, direction, speed: Math.min(7, Math.ceil(speed / 3)) });
@@ -1032,7 +1105,32 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
             )}
 
             {/* Interactive ROI Selection & Framing Layer (Ativa ao segurar CTRL ou em desenho) */}
-            {toastMsg && (
+            {isAltKeyHeld && (
+                <div style={{
+                    position: 'absolute',
+                    top: 42,
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    background: 'linear-gradient(135deg, #ff9100, #ff3d00)',
+                    color: '#fff',
+                    padding: '4px 14px',
+                    borderRadius: '20px',
+                    fontSize: '11px',
+                    fontWeight: '900',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    boxShadow: '0 0 20px rgba(255, 61, 0, 0.9), 0 2px 8px rgba(0,0,0,0.8)',
+                    border: '1px solid rgba(255, 255, 255, 0.4)',
+                    zIndex: 35,
+                    pointerEvents: 'none',
+                    letterSpacing: '0.5px',
+                    animation: 'pulse 0.8s infinite'
+                }}>
+                    <span>⚡ SUPER-VELOCIDADE (MAX 24)</span>
+                </div>
+            )}
+            {toastMsg && !isAltKeyHeld && (
                 <div style={{
                     position: 'absolute',
                     top: 42,
@@ -1058,198 +1156,197 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                     {toastMsg.text}
                 </div>
             )}
-            {roiActive && (
-                <div
-                    ref={previewContainerRef}
-                    onPointerDown={handleRoiPointerDown}
-                    onPointerMove={handleRoiPointerMove}
-                    onPointerUp={handleRoiPointerUp}
-                    onPointerCancel={handleRoiPointerUp}
-                    style={{
+            {/* Interactive Framing Layer (Sempre ativo em segundo plano via atalho CTRL) */}
+            <div
+                ref={previewContainerRef}
+                onPointerDown={handleRoiPointerDown}
+                onPointerMove={handleRoiPointerMove}
+                onPointerUp={handleRoiPointerUp}
+                onPointerCancel={handleRoiPointerUp}
+                style={{
+                    position: 'absolute',
+                    inset: 0,
+                    zIndex: (isCtrlKeyHeld || isDrawingRoi || roiBox) ? 10 : 0,
+                    pointerEvents: (isCtrlKeyHeld || isDrawingRoi || roiBox) ? 'auto' : 'none',
+                    cursor: (isCtrlKeyHeld || isDrawingRoi) ? 'crosshair' : 'default',
+                    touchAction: 'none',
+                    userSelect: 'none'
+                }}
+            >
+                {/* Helper Hint Badge when holding CTRL and idle */}
+                {isCtrlKeyHeld && !roiBox && !isDrawingRoi && (
+                    <div style={{
                         position: 'absolute',
-                        inset: 0,
-                        zIndex: (isCtrlKeyHeld || isDrawingRoi || roiBox) ? 10 : 0,
-                        pointerEvents: (isCtrlKeyHeld || isDrawingRoi || roiBox) ? 'auto' : 'none',
-                        cursor: (isCtrlKeyHeld || isDrawingRoi) ? 'crosshair' : 'default',
-                        touchAction: 'none',
-                        userSelect: 'none'
-                    }}
-                >
-                    {/* Helper Hint Badge when holding CTRL and idle */}
-                    {isCtrlKeyHeld && !roiBox && !isDrawingRoi && (
+                        top: 40,
+                        left: '50%',
+                        transform: 'translateX(-50%)',
+                        background: 'rgba(0, 229, 255, 0.9)',
+                        color: '#000',
+                        padding: '4px 12px',
+                        borderRadius: '20px',
+                        fontSize: '11px',
+                        fontWeight: '900',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        boxShadow: '0 0 15px rgba(0, 229, 255, 0.8), 0 2px 8px rgba(0,0,0,0.8)',
+                        pointerEvents: 'none',
+                        animation: 'pulse 1.5s infinite'
+                    }}>
+                        <Target size={13} strokeWidth={3} />
+                        <span>🎯 CTRL ATIVO: ARRASTE NO VÍDEO PARA ENQUADRAR</span>
+                    </div>
+                )}
+
+                {/* Active Selection Box */}
+                {roiBox && (
+                    <div style={{
+                        position: 'absolute',
+                        left: roiBox.x,
+                        top: roiBox.y,
+                        width: roiBox.width,
+                        height: roiBox.height,
+                        border: framingFlash ? '2px solid #4caf50' : '2px solid #00e5ff',
+                        boxShadow: framingFlash
+                            ? '0 0 20px rgba(76, 175, 80, 0.9), inset 0 0 15px rgba(76, 175, 80, 0.3)'
+                            : '0 0 15px rgba(0, 229, 255, 0.7), inset 0 0 10px rgba(0, 229, 255, 0.2)',
+                        background: 'rgba(0, 229, 255, 0.1)',
+                        borderRadius: '4px',
+                        pointerEvents: 'none',
+                        transition: 'border-color 0.2s ease, box-shadow 0.2s ease'
+                    }}>
+                        {/* Rule of Thirds Guides */}
+                        <div style={{ position: 'absolute', top: '33.33%', left: 0, right: 0, height: '1px', background: 'rgba(255,255,255,0.25)', borderTop: '1px dashed rgba(0,229,255,0.4)' }} />
+                        <div style={{ position: 'absolute', top: '66.66%', left: 0, right: 0, height: '1px', background: 'rgba(255,255,255,0.25)', borderTop: '1px dashed rgba(0,229,255,0.4)' }} />
+                        <div style={{ position: 'absolute', left: '33.33%', top: 0, bottom: 0, width: '1px', background: 'rgba(255,255,255,0.25)', borderLeft: '1px dashed rgba(0,229,255,0.4)' }} />
+                        <div style={{ position: 'absolute', left: '66.66%', top: 0, bottom: 0, width: '1px', background: 'rgba(255,255,255,0.25)', borderLeft: '1px dashed rgba(0,229,255,0.4)' }} />
+
+                        {/* Center Crosshair */}
                         <div style={{
                             position: 'absolute',
-                            top: 40,
+                            top: '50%',
                             left: '50%',
-                            transform: 'translateX(-50%)',
-                            background: 'rgba(0, 229, 255, 0.9)',
-                            color: '#000',
-                            padding: '4px 12px',
-                            borderRadius: '20px',
-                            fontSize: '11px',
-                            fontWeight: '900',
+                            transform: 'translate(-50%, -50%)',
+                            color: '#00e5ff',
                             display: 'flex',
                             alignItems: 'center',
-                            gap: '6px',
-                            boxShadow: '0 0 15px rgba(0, 229, 255, 0.8), 0 2px 8px rgba(0,0,0,0.8)',
-                            pointerEvents: 'none',
-                            animation: 'pulse 1.5s infinite'
+                            justifyContent: 'center',
+                            filter: 'drop-shadow(0 0 4px rgba(0,0,0,0.9))'
                         }}>
-                            <Target size={13} strokeWidth={3} />
-                            <span>🎯 CTRL ATIVO: ARRASTE NO VÍDEO PARA ENQUADRAR</span>
+                            <Crosshair size={18} strokeWidth={2.5} />
                         </div>
-                    )}
 
-                    {/* Active Selection Box */}
-                    {roiBox && (
-                        <div style={{
-                            position: 'absolute',
-                            left: roiBox.x,
-                            top: roiBox.y,
-                            width: roiBox.width,
-                            height: roiBox.height,
-                            border: framingFlash ? '2px solid #4caf50' : '2px solid #00e5ff',
-                            boxShadow: framingFlash
-                                ? '0 0 20px rgba(76, 175, 80, 0.9), inset 0 0 15px rgba(76, 175, 80, 0.3)'
-                                : '0 0 15px rgba(0, 229, 255, 0.7), inset 0 0 10px rgba(0, 229, 255, 0.2)',
-                            background: 'rgba(0, 229, 255, 0.1)',
-                            borderRadius: '4px',
-                            pointerEvents: 'none',
-                            transition: 'border-color 0.2s ease, box-shadow 0.2s ease'
-                        }}>
-                            {/* Rule of Thirds Guides */}
-                            <div style={{ position: 'absolute', top: '33.33%', left: 0, right: 0, height: '1px', background: 'rgba(255,255,255,0.25)', borderTop: '1px dashed rgba(0,229,255,0.4)' }} />
-                            <div style={{ position: 'absolute', top: '66.66%', left: 0, right: 0, height: '1px', background: 'rgba(255,255,255,0.25)', borderTop: '1px dashed rgba(0,229,255,0.4)' }} />
-                            <div style={{ position: 'absolute', left: '33.33%', top: 0, bottom: 0, width: '1px', background: 'rgba(255,255,255,0.25)', borderLeft: '1px dashed rgba(0,229,255,0.4)' }} />
-                            <div style={{ position: 'absolute', left: '66.66%', top: 0, bottom: 0, width: '1px', background: 'rgba(255,255,255,0.25)', borderLeft: '1px dashed rgba(0,229,255,0.4)' }} />
+                        {/* Corner Markers */}
+                        <div style={{ position: 'absolute', top: -3, left: -3, width: 8, height: 8, borderTop: '2px solid #fff', borderLeft: '2px solid #fff' }} />
+                        <div style={{ position: 'absolute', top: -3, right: -3, width: 8, height: 8, borderTop: '2px solid #fff', borderRight: '2px solid #fff' }} />
+                        <div style={{ position: 'absolute', bottom: -3, left: -3, width: 8, height: 8, borderBottom: '2px solid #fff', borderLeft: '2px solid #fff' }} />
+                        <div style={{ position: 'absolute', bottom: -3, right: -3, width: 8, height: 8, borderBottom: '2px solid #fff', borderRight: '2px solid #fff' }} />
 
-                            {/* Center Crosshair */}
+                        {/* Floating HUD Info Pill */}
+                        {framingCalc && (
                             <div style={{
                                 position: 'absolute',
-                                top: '50%',
+                                bottom: roiBox.height > 50 ? '6px' : '-26px',
                                 left: '50%',
-                                transform: 'translate(-50%, -50%)',
-                                color: '#00e5ff',
+                                transform: 'translateX(-50%)',
+                                background: 'rgba(10, 15, 25, 0.9)',
+                                color: '#fff',
+                                padding: '2px 8px',
+                                borderRadius: '4px',
+                                fontSize: '9px',
+                                fontWeight: 'bold',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                whiteSpace: 'nowrap',
+                                border: '1px solid rgba(0, 229, 255, 0.5)',
+                                backdropFilter: 'blur(4px)',
+                                boxShadow: '0 2px 6px rgba(0,0,0,0.6)'
+                            }}>
+                                <span style={{ background: '#00e5ff', color: '#000', padding: '1px 4px', borderRadius: '2px', fontSize: '8px', fontWeight: '900' }}>16:9</span>
+                                <span style={{ color: framingCalc.isMaxZoomClamped ? '#ff9800' : '#00e5ff' }}>
+                                    🔍 {framingCalc.targetMagnification.toFixed(1)}x{framingCalc.isMaxZoomClamped ? ' (Máx)' : ''}
+                                </span>
+                                <span style={{ color: '#aaa' }}>|</span>
+                                <span style={{ color: '#ffca28' }}>P: {framingCalc.deltaPanDeg >= 0 ? `+${framingCalc.deltaPanDeg.toFixed(1)}` : framingCalc.deltaPanDeg.toFixed(1)}°</span>
+                                <span style={{ color: '#ffca28' }}>T: {framingCalc.deltaTiltDeg >= 0 ? `+${framingCalc.deltaTiltDeg.toFixed(1)}` : framingCalc.deltaTiltDeg.toFixed(1)}°</span>
+                                <span style={{ color: '#aaa' }}>|</span>
+                                <span style={{ color: '#64b5f6' }} title={`Velocidade Sincronizada: Pan=${framingCalc.panSpeed}, Tilt=${framingCalc.tiltSpeed}${framingCalc.zoomDelayMs > 0 ? `, Zoom Delay=${framingCalc.zoomDelayMs}ms` : ''}`}>
+                                    🏃 P:{framingCalc.panSpeed} T:{framingCalc.tiltSpeed}
+                                </span>
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {/* Confirmation Floating Pill if mode is 'confirm' */}
+                {roiMode === 'confirm' && roiBox && framingCalc && !isDrawingRoi && (
+                    <div
+                        className="no-roi-drag"
+                        style={{
+                            position: 'absolute',
+                            top: Math.max(35, roiBox.y - 36),
+                            left: Math.max(10, Math.min(roiBox.x + roiBox.width / 2, (previewContainerRef.current?.clientWidth || 300) - 90)),
+                            transform: 'translateX(-50%)',
+                            zIndex: 10,
+                            display: 'flex',
+                            gap: '4px',
+                            pointerEvents: 'auto'
+                        }}
+                    >
+                        <button
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                executeFramingMove(framingCalc);
+                            }}
+                            disabled={isFramingExecuting}
+                            style={{
+                                background: isFramingExecuting ? '#ff9800' : '#4caf50',
+                                color: '#fff',
+                                border: '1px solid rgba(255,255,255,0.4)',
+                                borderRadius: '4px',
+                                padding: '4px 10px',
+                                fontSize: '11px',
+                                fontWeight: 'bold',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                cursor: 'pointer',
+                                boxShadow: '0 2px 10px rgba(0,0,0,0.8), 0 0 10px rgba(76,175,80,0.5)',
+                                transition: 'all 0.15s ease',
+                                animation: isFramingExecuting ? 'none' : 'pulse 1s infinite'
+                            }}
+                            title="Executar Enquadramento PTZ"
+                        >
+                            <Check size={13} strokeWidth={3} />
+                            {isFramingExecuting ? 'ENQUADRANDO...' : 'ENQUADRAR'}
+                        </button>
+                        <button
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                setRoiBox(null);
+                                setFramingCalc(null);
+                            }}
+                            style={{
+                                background: '#d32f2f',
+                                color: '#fff',
+                                border: '1px solid rgba(255,255,255,0.3)',
+                                borderRadius: '4px',
+                                padding: '4px 6px',
+                                fontSize: '11px',
+                                cursor: 'pointer',
                                 display: 'flex',
                                 alignItems: 'center',
                                 justifyContent: 'center',
-                                filter: 'drop-shadow(0 0 4px rgba(0,0,0,0.9))'
-                            }}>
-                                <Crosshair size={18} strokeWidth={2.5} />
-                            </div>
-
-                            {/* Corner Markers */}
-                            <div style={{ position: 'absolute', top: -3, left: -3, width: 8, height: 8, borderTop: '2px solid #fff', borderLeft: '2px solid #fff' }} />
-                            <div style={{ position: 'absolute', top: -3, right: -3, width: 8, height: 8, borderTop: '2px solid #fff', borderRight: '2px solid #fff' }} />
-                            <div style={{ position: 'absolute', bottom: -3, left: -3, width: 8, height: 8, borderBottom: '2px solid #fff', borderLeft: '2px solid #fff' }} />
-                            <div style={{ position: 'absolute', bottom: -3, right: -3, width: 8, height: 8, borderBottom: '2px solid #fff', borderRight: '2px solid #fff' }} />
-
-                            {/* Floating HUD Info Pill */}
-                            {framingCalc && (
-                                <div style={{
-                                    position: 'absolute',
-                                    bottom: roiBox.height > 50 ? '6px' : '-26px',
-                                    left: '50%',
-                                    transform: 'translateX(-50%)',
-                                    background: 'rgba(10, 15, 25, 0.9)',
-                                    color: '#fff',
-                                    padding: '2px 8px',
-                                    borderRadius: '4px',
-                                    fontSize: '9px',
-                                    fontWeight: 'bold',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '6px',
-                                    whiteSpace: 'nowrap',
-                                    border: '1px solid rgba(0, 229, 255, 0.5)',
-                                    backdropFilter: 'blur(4px)',
-                                    boxShadow: '0 2px 6px rgba(0,0,0,0.6)'
-                                }}>
-                                    <span style={{ background: '#00e5ff', color: '#000', padding: '1px 4px', borderRadius: '2px', fontSize: '8px', fontWeight: '900' }}>16:9</span>
-                                    <span style={{ color: framingCalc.isMaxZoomClamped ? '#ff9800' : '#00e5ff' }}>
-                                        🔍 {framingCalc.targetMagnification.toFixed(1)}x{framingCalc.isMaxZoomClamped ? ' (Máx)' : ''}
-                                    </span>
-                                    <span style={{ color: '#aaa' }}>|</span>
-                                    <span style={{ color: '#ffca28' }}>P: {framingCalc.deltaPanDeg >= 0 ? `+${framingCalc.deltaPanDeg.toFixed(1)}` : framingCalc.deltaPanDeg.toFixed(1)}°</span>
-                                    <span style={{ color: '#ffca28' }}>T: {framingCalc.deltaTiltDeg >= 0 ? `+${framingCalc.deltaTiltDeg.toFixed(1)}` : framingCalc.deltaTiltDeg.toFixed(1)}°</span>
-                                    <span style={{ color: '#aaa' }}>|</span>
-                                    <span style={{ color: '#64b5f6' }} title={`Velocidade Sincronizada: Pan=${framingCalc.panSpeed}, Tilt=${framingCalc.tiltSpeed}${framingCalc.zoomDelayMs > 0 ? `, Zoom Delay=${framingCalc.zoomDelayMs}ms` : ''}`}>
-                                        🏃 P:{framingCalc.panSpeed} T:{framingCalc.tiltSpeed}
-                                    </span>
-                                </div>
-                            )}
-                        </div>
-                    )}
-
-                    {/* Confirmation Floating Pill if mode is 'confirm' */}
-                    {roiMode === 'confirm' && roiBox && framingCalc && !isDrawingRoi && (
-                        <div
-                            className="no-roi-drag"
-                            style={{
-                                position: 'absolute',
-                                top: Math.max(35, roiBox.y - 36),
-                                left: Math.max(10, Math.min(roiBox.x + roiBox.width / 2, (previewContainerRef.current?.clientWidth || 300) - 90)),
-                                transform: 'translateX(-50%)',
-                                zIndex: 10,
-                                display: 'flex',
-                                gap: '4px',
-                                pointerEvents: 'auto'
+                                boxShadow: '0 2px 6px rgba(0,0,0,0.6)'
                             }}
+                            title="Cancelar Seleção"
                         >
-                            <button
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    executeFramingMove(framingCalc);
-                                }}
-                                disabled={isFramingExecuting}
-                                style={{
-                                    background: isFramingExecuting ? '#ff9800' : '#4caf50',
-                                    color: '#fff',
-                                    border: '1px solid rgba(255,255,255,0.4)',
-                                    borderRadius: '4px',
-                                    padding: '4px 10px',
-                                    fontSize: '11px',
-                                    fontWeight: 'bold',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '4px',
-                                    cursor: 'pointer',
-                                    boxShadow: '0 2px 10px rgba(0,0,0,0.8), 0 0 10px rgba(76,175,80,0.5)',
-                                    transition: 'all 0.15s ease',
-                                    animation: isFramingExecuting ? 'none' : 'pulse 1s infinite'
-                                }}
-                                title="Executar Enquadramento PTZ"
-                            >
-                                <Check size={13} strokeWidth={3} />
-                                {isFramingExecuting ? 'ENQUADRANDO...' : 'ENQUADRAR'}
-                            </button>
-                            <button
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    setRoiBox(null);
-                                    setFramingCalc(null);
-                                }}
-                                style={{
-                                    background: '#d32f2f',
-                                    color: '#fff',
-                                    border: '1px solid rgba(255,255,255,0.3)',
-                                    borderRadius: '4px',
-                                    padding: '4px 6px',
-                                    fontSize: '11px',
-                                    cursor: 'pointer',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    boxShadow: '0 2px 6px rgba(0,0,0,0.6)'
-                                }}
-                                title="Cancelar Seleção"
-                            >
-                                <X size={13} strokeWidth={2.5} />
-                            </button>
-                        </div>
-                    )}
-                </div>
-            )}
+                            <X size={13} strokeWidth={2.5} />
+                        </button>
+                    </div>
+                )}
+            </div>
 
             {/* Top Bar */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '4px 8px', background: `rgba(10,10,10,${Math.min(0.75, (btnOpacity / 100) * 0.8 + 0.2)})`, backdropFilter: btnOpacity > 0 ? 'blur(4px)' : 'none', zIndex: 5, borderBottom: '1px solid rgba(255,255,255,0.1)' }}>
@@ -1257,27 +1354,6 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                     <Activity size={11} /> {connected ? 'ONLINE' : 'OFFLINE'}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <button
-                        onClick={() => setRoiActive(!roiActive)}
-                        style={{
-                            background: roiActive ? (isCtrlKeyHeld ? '#fff' : '#00e5ff') : 'transparent',
-                            color: roiActive ? '#000' : '#00e5ff',
-                            border: '1px solid #00e5ff',
-                            fontSize: '9px',
-                            padding: '2px 6px',
-                            borderRadius: '3px',
-                            cursor: 'pointer',
-                            fontWeight: 'bold',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '3px',
-                            boxShadow: roiActive ? (isCtrlKeyHeld ? '0 0 12px #fff' : '0 0 8px rgba(0,229,255,0.7)') : 'none',
-                            transition: 'all 0.15s ease'
-                        }}
-                        title="Enquadramento ROI: Segure a tecla CTRL e arraste no vídeo para enquadrar"
-                    >
-                        <Target size={11} /> {roiActive ? (isCtrlKeyHeld ? '🎯 CTRL' : 'ROI (CTRL)') : 'ROI OFF'}
-                    </button>
 
                     <button
                         onClick={() => {
@@ -1306,20 +1382,21 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                     <div
                         style={{
                             fontSize: '9px',
-                            color: '#90caf9',
+                            color: isAltKeyHeld ? '#ffca28' : '#90caf9',
                             display: 'flex',
                             alignItems: 'center',
                             gap: '3px',
                             padding: '2px 6px',
                             borderRadius: '3px',
-                            background: 'rgba(33, 150, 243, 0.15)',
-                            border: '1px solid rgba(33, 150, 243, 0.3)',
+                            background: isAltKeyHeld ? 'rgba(255, 152, 0, 0.25)' : 'rgba(33, 150, 243, 0.15)',
+                            border: isAltKeyHeld ? '1px solid rgba(255, 152, 0, 0.6)' : '1px solid rgba(33, 150, 243, 0.3)',
                             fontWeight: 'bold',
-                            cursor: 'help'
+                            cursor: 'help',
+                            transition: 'all 0.2s ease'
                         }}
-                        title="⌨️ Atalhos Teclado Numérico (Numpad):&#10;• 8/2/4/6: Manche Cima/Baixo/Esq/Dir&#10;• 7/9/1/3: Manche Diagonais&#10;• 5: Centralizar Câmera (Home)&#10;• + / -: Zoom In / Zoom Out&#10;• Ctrl + 1..9: Chamar Posição (Preset)&#10;• Shift + 1..9: Salvar Posição (Preset)"
+                        title="⌨️ Atalhos Teclado Numérico (Numpad):&#10;• 8/2/4/6: Manche Cima/Baixo/Esq/Dir&#10;• 7/9/1/3: Manche Diagonais&#10;• 5: Centralizar Câmera (Home)&#10;• + / -: Zoom In / Zoom Out&#10;• ALT: Super-Velocidade Turbo (Segure Alt para acelerar a Max 24)&#10;• Ctrl + 1..9: Chamar Posição (Preset)&#10;• Shift + 1..9: Salvar Posição (Preset)"
                     >
-                        ⌨️ NUMPAD
+                        {isAltKeyHeld ? '⚡ TURBO' : '⌨️ NUMPAD'}
                     </div>
 
                     <AnimatedEye open={showIcons} onClick={() => setShowIcons(!showIcons)} />
@@ -1489,8 +1566,10 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                         {/* Dynamics: Speed & Brake (Freio / Desaceleração) */}
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 6px', background: btnOpacity > 0 ? `rgba(0,0,0,${Math.min(0.6, (btnOpacity / 100) * 0.7)})` : 'transparent', borderRadius: '4px', backdropFilter: btnOpacity > 0 ? 'blur(3px)' : 'none' }}>
-                                <span style={{ fontSize: '9px', color: '#ccc', width: '30px', fontWeight: 'bold', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }}>🏃 {speed}</span>
-                                <input type="range" min="1" max="24" step="1" title={`Velocidade Movimento: ${speed}`} value={speed} onChange={e => setSpeed(parseInt(e.target.value))} style={{ flex: 1, height: '3px', accentColor: '#2196f3', cursor: 'pointer' }} />
+                                <span style={{ fontSize: '9px', color: isAltKeyHeld ? '#ff9100' : '#ccc', width: '34px', fontWeight: 'bold', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }}>
+                                    {isAltKeyHeld ? '⚡ 24' : `🏃 ${speed}`}
+                                </span>
+                                <input type="range" min="1" max="24" step="1" title={`Velocidade Movimento: ${speed}`} value={speed} onChange={e => setSpeed(parseInt(e.target.value))} style={{ flex: 1, height: '3px', accentColor: isAltKeyHeld ? '#ff9100' : '#2196f3', cursor: 'pointer' }} />
                             </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 6px', background: btnOpacity > 0 ? `rgba(0,0,0,${Math.min(0.6, (btnOpacity / 100) * 0.7)})` : 'transparent', borderRadius: '4px', backdropFilter: btnOpacity > 0 ? 'blur(3px)' : 'none' }}>
                                 <Disc size={10} style={{ color: '#00e5ff', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }} />
@@ -1525,64 +1604,6 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                                 <span style={{ fontSize: '9px', color: '#4caf50', width: '30px', fontWeight: 'bold', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))' }}>{previewOpacity}%</span>
                                 <input type="range" min="10" max="100" step="5" title={`Opacidade do Vídeo: ${previewOpacity}%`} value={previewOpacity} onChange={e => setPreviewOpacity(parseInt(e.target.value))} style={{ flex: 1, height: '3px', accentColor: '#4caf50', cursor: 'pointer' }} />
                             </div>
-                        </div>
-
-                        {/* ROI Framing Toggle Row */}
-                        <div style={{
-                            display: 'flex', gap: '4px', alignItems: 'center',
-                            background: roiActive
-                                ? `rgba(0, 150, 255, ${Math.max(0.2, btnOpacity / 100)})`
-                                : (btnOpacity > 0 ? `rgba(0,0,0,${Math.min(0.6, (btnOpacity / 100) * 0.7)})` : 'transparent'),
-                            border: roiActive ? '1px solid #00e5ff' : (btnOpacity > 0 ? `1px solid rgba(255,255,255,${(btnOpacity/100)*0.15})` : '1px solid transparent'),
-                            padding: '4px 6px',
-                            borderRadius: '4px',
-                            backdropFilter: btnOpacity > 0 ? 'blur(3px)' : 'none',
-                            transition: 'all 0.2s ease'
-                        }}>
-                            <button
-                                onClick={() => setRoiActive(!roiActive)}
-                                style={{
-                                    flex: 1,
-                                    background: roiActive ? '#00e5ff' : (btnOpacity > 0 ? `rgba(50,50,50,${btnOpacity/100})` : '#333'),
-                                    color: roiActive ? '#000' : '#fff',
-                                    border: 'none',
-                                    borderRadius: '3px',
-                                    padding: '5px 8px',
-                                    fontSize: '10px',
-                                    fontWeight: 'bold',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    gap: '6px',
-                                    cursor: 'pointer',
-                                    boxShadow: roiActive ? '0 0 10px rgba(0,229,255,0.6)' : 'none',
-                                    transition: 'all 0.15s ease'
-                                }}
-                                title="Ativar/Desativar seleção de área no vídeo para enquadramento automático"
-                            >
-                                <Target size={13} strokeWidth={2.5} />
-                                {roiActive ? '🎯 ENQUADRAMENTO ATIVO' : '🎯 ATIVAR ROI (SELEÇÃO NO VÍDEO)'}
-                            </button>
-                            {roiActive && (
-                                <button
-                                    onClick={() => setRoiMode(roiMode === 'confirm' ? 'direct' : 'confirm')}
-                                    style={{
-                                        background: roiMode === 'confirm' ? '#ff9800' : '#4caf50',
-                                        color: '#fff',
-                                        border: 'none',
-                                        borderRadius: '3px',
-                                        padding: '5px 8px',
-                                        fontSize: '9px',
-                                        fontWeight: 'bold',
-                                        cursor: 'pointer',
-                                        boxShadow: '0 1px 4px rgba(0,0,0,0.5)',
-                                        transition: 'all 0.15s ease'
-                                    }}
-                                    title={roiMode === 'confirm' ? "Modo Confirmar: Exibe botão antes de mover a câmera" : "Modo Direto: Move imediatamente ao soltar o mouse"}
-                                >
-                                    {roiMode === 'confirm' ? '✓ CONFIRMAR' : '⚡ DIRETO'}
-                                </button>
-                            )}
                         </div>
 
                         {/* Presets Row */}
@@ -1851,7 +1872,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                         <input type="text" placeholder="IP da Câmera (ex: 192.168.5.163)" value={cameraIp} onChange={e => setCameraIp(e.target.value)} style={{ padding: '8px', background: '#333', color: '#fff', border: '1px solid #555', borderRadius: '4px' }} />
                     </ControlGroup>
 
-                    <ControlGroup label="CALIBRAÇÃO DE LENTE & ENQUADRAMENTO INTELIGENTE (ROI)" icon={<Target size={12} />}>
+                    <ControlGroup label="CALIBRAÇÃO DE LENTE & ENQUADRAMENTO INTELIGENTE" icon={<Target size={12} />}>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
                                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px' }}>
