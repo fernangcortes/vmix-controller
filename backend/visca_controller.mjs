@@ -170,6 +170,7 @@ const VISCA = {
         Buffer.from([0x81, 0x01, 0x06, 0x01, panSpeed, tiltSpeed, panDir, tiltDir, 0xFF]),
 
     PanTiltStop: () => Buffer.from([0x81, 0x01, 0x06, 0x01, 0x00, 0x00, 0x03, 0x03, 0xFF]),
+    Home: () => Buffer.from([0x81, 0x01, 0x06, 0x04, 0xFF]),
 
     // Absolute Pan/Tilt (81 01 06 02 VV WW 0Y 0Y 0Y 0Y 0Z 0Z 0Z 0Z FF)
     PanTiltAbsolute: (panSpeed, tiltSpeed, pan, tilt) => {
@@ -326,8 +327,14 @@ export function sendVisca(commandType, params = {}) {
 
     switch (commandType) {
         // PTZ
+        case 'home':
+            payload = VISCA.Home();
+            break;
+
         case 'move':
-            if (panDir !== undefined && tiltDir !== undefined) {
+            if (direction === 'home' || direction === 'center') {
+                payload = VISCA.Home();
+            } else if (panDir !== undefined && tiltDir !== undefined) {
                 // Direct panDir & tiltDir passed (0x01=Left/Up, 0x02=Right/Down, 0x03=Stop)
                 payload = VISCA.PanTilt(pSpeed, tSpeed, panDir, tiltDir);
             } else if (direction === 'stop') {

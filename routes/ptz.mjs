@@ -62,6 +62,12 @@ router.post('/move', (req, res) => {
     res.json({ status: 'sent' });
 });
 
+router.post('/home', (req, res) => {
+    const { ip } = req.body;
+    sendVisca('home', { ip });
+    res.json({ status: 'sent' });
+});
+
 router.post('/menu', (req, res) => {
     const { action, ip } = req.body;
     if (['toggle', 'enter', 'back'].includes(action)) {

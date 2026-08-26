@@ -73,26 +73,11 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
     const [framingFlash, setFramingFlash] = useState(false);
     const [liveZoomVisca, setLiveZoomVisca] = useState<number>(0);
     const [isCtrlKeyHeld, setIsCtrlKeyHeld] = useState(false);
+    const [toastMsg, setToastMsg] = useState<{ text: string; type: 'info' | 'success' | 'warn' } | null>(null);
+    const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const [activePresetPill, setActivePresetPill] = useState<{ id: number; mode: 'call' | 'store' } | null>(null);
+    const activePtzKeysRef = useRef<Set<string>>(new Set());
     const previewContainerRef = useRef<HTMLDivElement>(null);
-
-    useEffect(() => {
-        const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Control' || e.ctrlKey || e.metaKey) {
-                setIsCtrlKeyHeld(true);
-            }
-        };
-        const handleKeyUp = (e: KeyboardEvent) => {
-            if (e.key === 'Control' || (!e.ctrlKey && !e.metaKey)) {
-                setIsCtrlKeyHeld(false);
-            }
-        };
-        window.addEventListener('keydown', handleKeyDown);
-        window.addEventListener('keyup', handleKeyUp);
-        return () => {
-            window.removeEventListener('keydown', handleKeyDown);
-            window.removeEventListener('keyup', handleKeyUp);
-        };
-    }, []);
 
     // Opacity & Preview Adjustments (Default button opacity 50%, full opaque icons, can reach 0%)
     const [btnOpacity, setBtnOpacity] = useState<number>(() => {
@@ -603,15 +588,39 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
         stopManche();
     }, [stopManche]);
 
-    // ========== EASE-IN / EASE-OUT RAMP for PAN/TILT ==========
-    const clearRamp = () => {
-        if (rampRef.current.interval) { clearInterval(rampRef.current.interval); rampRef.current.interval = null; }
+    const dirPuckMap: Record<string, { x: number; y: number }> = {
+        'up': { x: 0, y: -30 },
+        'down': { x: 0, y: 30 },
+        'left': { x: -30, y: 0 },
+        'right': { x: 30, y: 0 },
+        'up-left': { x: -22, y: -22 },
+        'up-right': { x: 22, y: -22 },
+        'down-left': { x: -22, y: 22 },
+        'down-right': { x: 22, y: 22 },
+        'home': { x: 0, y: 0 },
     };
 
-    const handleMoveDown = (dir: string) => {
+    const showToast = useCallback((text: string, type: 'info' | 'success' | 'warn' = 'info') => {
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        setToastMsg({ text, type });
+        toastTimerRef.current = setTimeout(() => {
+            setToastMsg(null);
+            toastTimerRef.current = null;
+        }, 1800);
+    }, []);
+
+    // ========== EASE-IN / EASE-OUT RAMP for PAN/TILT ==========
+    const clearRamp = useCallback(() => {
+        if (rampRef.current.interval) { clearInterval(rampRef.current.interval); rampRef.current.interval = null; }
+    }, []);
+
+    const handleMoveDown = useCallback((dir: string) => {
         clearRamp();
         clearBrakeRamp();
         setActiveBtn(dir);
+        if (dirPuckMap[dir]) {
+            setManchePos(dirPuckMap[dir]);
+        }
         const target = menuMode ? 1 : speed;
         rampRef.current.dir = dir;
         let step = 0;
@@ -633,11 +642,12 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                 rampRef.current.curSpeed = target;
             }
         }, STEP_MS);
-    };
+    }, [clearRamp, clearBrakeRamp, menuMode, speed, sendPtz]);
 
-    const handleMoveUp = () => {
+    const handleMoveUp = useCallback(() => {
         clearRamp();
         clearBrakeRamp();
+        setManchePos({ x: 0, y: 0 });
         const fromSpeed = rampRef.current.curSpeed || 1;
         const dir = rampRef.current.dir;
         if (!dir || brakeMs <= 0) {
@@ -668,14 +678,14 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                 sendPtz('move', { direction: dir, speed: Math.max(1, s) });
             }
         }, STEP_INTERVAL_MS);
-    };
+    }, [clearRamp, clearBrakeRamp, brakeMs, sendPtz]);
 
     // ========== EASE-IN / EASE-OUT for ZOOM ==========
-    const clearZoomRamp = () => {
+    const clearZoomRamp = useCallback(() => {
         if (zoomRampRef.current.interval) { clearInterval(zoomRampRef.current.interval); zoomRampRef.current.interval = null; }
-    };
+    }, []);
 
-    const handleZoomDown = (dir: string) => {
+    const handleZoomDown = useCallback((dir: string) => {
         clearZoomRamp();
         setActiveBtn(`zoom-${dir}`);
         const target = Math.min(7, Math.ceil(speed / 3));
@@ -692,9 +702,9 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
             sendPtz('zoom', { direction: dir, speed: s });
             if (step >= RAMP_STEPS) { clearZoomRamp(); zoomRampRef.current.curSpeed = target; }
         }, STEP_MS);
-    };
+    }, [clearZoomRamp, speed, sendPtz]);
 
-    const handleZoomUp = () => {
+    const handleZoomUp = useCallback(() => {
         clearZoomRamp();
         const fromSpeed = zoomRampRef.current.curSpeed || 1;
         const dir = zoomRampRef.current.dir;
@@ -715,18 +725,248 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                 sendPtz('zoom', { direction: dir, speed: s });
             }
         }, STEP_MS);
-    };
+    }, [clearZoomRamp, sendPtz]);
+
+    const handleHome = useCallback(() => {
+        clearRamp();
+        clearBrakeRamp();
+        setActiveBtn('home');
+        setManchePos({ x: 0, y: 0 });
+        sendPtz('home');
+        showToast('🎯 Centralizando Câmera (Home)', 'info');
+        setTimeout(() => setActiveBtn(null), 600);
+    }, [clearRamp, clearBrakeRamp, sendPtz, showToast]);
+
+    const handlePresetCall = useCallback((num: number) => {
+        sendPtz('preset', { id: num, speed: presetSpeed });
+        setActivePresetPill({ id: num, mode: 'call' });
+        setTimeout(() => setActivePresetPill(null), 800);
+        showToast(`📍 Chamando Posição ${num}`, 'info');
+    }, [sendPtz, presetSpeed, showToast]);
+
+    const handlePresetStore = useCallback((num: number) => {
+        sendPtz('store-preset', { id: num });
+        setActivePresetPill({ id: num, mode: 'store' });
+        setTimeout(() => setActivePresetPill(null), 1200);
+        showToast(`💾 Posição ${num} Salva!`, 'success');
+    }, [sendPtz, showToast]);
 
     const handlePreset = (i: number) => {
         if (saveMode) {
             if (window.confirm(`SALVAR (Sobrescrever) Posição ${i}?`)) {
-                sendPtz('store-preset', { id: i });
+                handlePresetStore(i);
                 setSaveMode(false);
             }
         } else {
-            sendPtz('preset', { id: i, speed: presetSpeed });
+            handlePresetCall(i);
         }
     };
+
+    // Helper: Direction resolution from active keys set
+    const resolveDirectionFromKeys = useCallback((keys: Set<string>): string | null => {
+        if (keys.has('Numpad7') || keys.has('NumpadHome')) return 'up-left';
+        if (keys.has('Numpad9') || keys.has('NumpadPageUp')) return 'up-right';
+        if (keys.has('Numpad1') || keys.has('NumpadEnd')) return 'down-left';
+        if (keys.has('Numpad3') || keys.has('NumpadPageDown')) return 'down-right';
+
+        const hasUp = keys.has('Numpad8') || keys.has('NumpadUp');
+        const hasDown = keys.has('Numpad2') || keys.has('NumpadDown');
+        const hasLeft = keys.has('Numpad4') || keys.has('NumpadLeft');
+        const hasRight = keys.has('Numpad6') || keys.has('NumpadRight');
+
+        if (hasUp && hasLeft) return 'up-left';
+        if (hasUp && hasRight) return 'up-right';
+        if (hasDown && hasLeft) return 'down-left';
+        if (hasDown && hasRight) return 'down-right';
+
+        if (hasUp) return 'up';
+        if (hasDown) return 'down';
+        if (hasLeft) return 'left';
+        if (hasRight) return 'right';
+
+        return null;
+    }, []);
+
+    // Helper: Extract numeric slot from key event (handles Numpad, Digits, shifted Numpad keys & symbols)
+    const extractNumberFromKey = useCallback((e: KeyboardEvent): number | null => {
+        const codeMap: Record<string, number> = {
+            'Numpad1': 1, 'Digit1': 1, 'NumpadEnd': 1,
+            'Numpad2': 2, 'Digit2': 2, 'NumpadDown': 2,
+            'Numpad3': 3, 'Digit3': 3, 'NumpadPageDown': 3,
+            'Numpad4': 4, 'Digit4': 4, 'NumpadLeft': 4,
+            'Numpad5': 5, 'Digit5': 5, 'NumpadClear': 5,
+            'Numpad6': 6, 'Digit6': 6, 'NumpadRight': 6,
+            'Numpad7': 7, 'Digit7': 7, 'NumpadHome': 7,
+            'Numpad8': 8, 'Digit8': 8, 'NumpadUp': 8,
+            'Numpad9': 9, 'Digit9': 9, 'NumpadPageUp': 9,
+            'Numpad0': 10, 'Digit0': 10, 'NumpadInsert': 10,
+        };
+        if (codeMap[e.code] !== undefined) return codeMap[e.code];
+
+        const keyMap: Record<string, number> = {
+            '1': 1, 'End': 1, '!': 1,
+            '2': 2, 'ArrowDown': 2, '@': 2, '"': 2,
+            '3': 3, 'PageDown': 3, '#': 3, '§': 3,
+            '4': 4, 'ArrowLeft': 4, '$': 4,
+            '5': 5, 'Clear': 5, '%': 5,
+            '6': 6, 'ArrowRight': 6, '¨': 6, '^': 6, '&': 6,
+            '7': 7, 'Home': 7, '/': 7,
+            '8': 8, 'ArrowUp': 8, '*': 8, '(': 8,
+            '9': 9, 'PageUp': 9, ')': 9,
+            '0': 10, 'Insert': 10, '=': 10,
+        };
+        if (keyMap[e.key] !== undefined) return keyMap[e.key];
+
+        return null;
+    }, []);
+
+    // Global Keypad & PTZ Shortcuts Listener
+    useEffect(() => {
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Control' || e.ctrlKey || e.metaKey) {
+                setIsCtrlKeyHeld(true);
+            }
+
+            const target = e.target as HTMLElement;
+            const activeEl = document.activeElement as HTMLElement;
+            const isInput = (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) ||
+                            (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT' || activeEl.isContentEditable));
+            if (isInput) return;
+
+            const isCtrl = e.ctrlKey || e.metaKey;
+            const isShift = e.shiftKey;
+
+            // 1. PRESETS:
+            // - Store (Salvar): Shift + Number OR Ctrl + Shift + Number
+            // - Recall (Chamar): Ctrl + Number (without Shift)
+            const isSave = isShift || (isCtrl && isShift);
+            const isRecall = isCtrl && !isShift;
+
+            if (isSave || isRecall) {
+                const num = extractNumberFromKey(e);
+                if (num !== null) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (isSave) {
+                        handlePresetStore(num);
+                    } else {
+                        handlePresetCall(num);
+                    }
+                    return;
+                }
+            }
+
+            // 2. DIRECTIONAL & ZOOM KEYPAD (Only when not holding Ctrl, Shift, or Alt)
+            if (isCtrl || isShift || e.altKey) return;
+
+            // Zoom In: NumpadAdd or '+'
+            if (e.code === 'NumpadAdd' || e.key === '+') {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!e.repeat && !activePtzKeysRef.current.has('zoom-in')) {
+                    activePtzKeysRef.current.add('zoom-in');
+                    handleZoomDown('in');
+                }
+                return;
+            }
+
+            // Zoom Out: NumpadSubtract or '-'
+            if (e.code === 'NumpadSubtract' || e.key === '-') {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!e.repeat && !activePtzKeysRef.current.has('zoom-out')) {
+                    activePtzKeysRef.current.add('zoom-out');
+                    handleZoomDown('out');
+                }
+                return;
+            }
+
+            // Center / Home: Numpad5 or '5' (when not holding Shift/Ctrl)
+            if (e.code === 'Numpad5' || e.code === 'NumpadClear' || (!isShift && e.key === '5')) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!e.repeat) {
+                    handleHome();
+                }
+                return;
+            }
+
+            // Numpad Directional Keys (8, 2, 4, 6, 7, 9, 1, 3)
+            const isDirKey = [
+                'Numpad8', 'Numpad2', 'Numpad4', 'Numpad6',
+                'Numpad7', 'Numpad9', 'Numpad1', 'Numpad3',
+                'NumpadUp', 'NumpadDown', 'NumpadLeft', 'NumpadRight',
+                'NumpadHome', 'NumpadPageUp', 'NumpadEnd', 'NumpadPageDown'
+            ].includes(e.code) || (!isShift && ['8', '2', '4', '6', '7', '9', '1', '3'].includes(e.key));
+
+            if (isDirKey) {
+                e.preventDefault();
+                e.stopPropagation();
+                const keyIdentifier = e.code.startsWith('Numpad') ? e.code : `Numpad${e.key}`;
+                if (!activePtzKeysRef.current.has(keyIdentifier)) {
+                    activePtzKeysRef.current.add(keyIdentifier);
+                    const targetDir = resolveDirectionFromKeys(activePtzKeysRef.current);
+                    if (targetDir) {
+                        handleMoveDown(targetDir);
+                    }
+                }
+            }
+        };
+
+        const handleKeyUp = (e: KeyboardEvent) => {
+            if (e.key === 'Control' || (!e.ctrlKey && !e.metaKey)) {
+                setIsCtrlKeyHeld(false);
+            }
+
+            // Zoom In release
+            if (e.code === 'NumpadAdd' || e.key === '+') {
+                activePtzKeysRef.current.delete('zoom-in');
+                if (!activePtzKeysRef.current.has('zoom-out')) {
+                    handleZoomUp();
+                }
+                return;
+            }
+
+            // Zoom Out release
+            if (e.code === 'NumpadSubtract' || e.key === '-') {
+                activePtzKeysRef.current.delete('zoom-out');
+                if (!activePtzKeysRef.current.has('zoom-in')) {
+                    handleZoomUp();
+                }
+                return;
+            }
+
+            // Directional keys release
+            const keyIdentifier = e.code.startsWith('Numpad') ? e.code : `Numpad${e.key}`;
+            if (activePtzKeysRef.current.has(keyIdentifier)) {
+                activePtzKeysRef.current.delete(keyIdentifier);
+                const nextDir = resolveDirectionFromKeys(activePtzKeysRef.current);
+                if (nextDir) {
+                    handleMoveDown(nextDir);
+                } else {
+                    handleMoveUp();
+                }
+            }
+        };
+
+        const handleBlur = () => {
+            setIsCtrlKeyHeld(false);
+            if (activePtzKeysRef.current.size > 0) {
+                activePtzKeysRef.current.clear();
+                handleMoveUp();
+                handleZoomUp();
+            }
+        };
+
+        window.addEventListener('keydown', handleKeyDown);
+        window.addEventListener('keyup', handleKeyUp);
+        window.addEventListener('blur', handleBlur);
+        return () => {
+            window.removeEventListener('keydown', handleKeyDown);
+            window.removeEventListener('keyup', handleKeyUp);
+            window.removeEventListener('blur', handleBlur);
+        };
+    }, [handleMoveDown, handleMoveUp, handleZoomDown, handleZoomUp, handleHome, handlePresetCall, handlePresetStore, extractNumberFromKey, resolveDirectionFromKeys]);
 
     const handleMenu = (action: string) => sendPtz('menu', { action });
     const handleFocus = (mode: string, direction?: string) => sendPtz('focus', { mode, direction, speed: Math.min(7, Math.ceil(speed / 3)) });
@@ -792,6 +1032,32 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
             )}
 
             {/* Interactive ROI Selection & Framing Layer (Ativa ao segurar CTRL ou em desenho) */}
+            {toastMsg && (
+                <div style={{
+                    position: 'absolute',
+                    top: 42,
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    background: toastMsg.type === 'success' ? 'rgba(46, 125, 50, 0.95)' : (toastMsg.type === 'warn' ? 'rgba(230, 81, 0, 0.95)' : 'rgba(21, 101, 192, 0.95)'),
+                    color: '#fff',
+                    padding: '4px 14px',
+                    borderRadius: '20px',
+                    fontSize: '11px',
+                    fontWeight: 'bold',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    boxShadow: '0 4px 15px rgba(0,0,0,0.8), 0 0 10px rgba(33, 150, 243, 0.5)',
+                    zIndex: 30,
+                    pointerEvents: 'none',
+                    backdropFilter: 'blur(4px)',
+                    border: '1px solid rgba(255,255,255,0.3)',
+                    whiteSpace: 'nowrap',
+                    animation: 'pulse 0.3s ease-out'
+                }}>
+                    {toastMsg.text}
+                </div>
+            )}
             {roiActive && (
                 <div
                     ref={previewContainerRef}
@@ -1037,6 +1303,25 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                         <Maximize2 size={11} /> 1x WIDE
                     </button>
 
+                    <div
+                        style={{
+                            fontSize: '9px',
+                            color: '#90caf9',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '3px',
+                            padding: '2px 6px',
+                            borderRadius: '3px',
+                            background: 'rgba(33, 150, 243, 0.15)',
+                            border: '1px solid rgba(33, 150, 243, 0.3)',
+                            fontWeight: 'bold',
+                            cursor: 'help'
+                        }}
+                        title="⌨️ Atalhos Teclado Numérico (Numpad):&#10;• 8/2/4/6: Manche Cima/Baixo/Esq/Dir&#10;• 7/9/1/3: Manche Diagonais&#10;• 5: Centralizar Câmera (Home)&#10;• + / -: Zoom In / Zoom Out&#10;• Ctrl + 1..9: Chamar Posição (Preset)&#10;• Shift + 1..9: Salvar Posição (Preset)"
+                    >
+                        ⌨️ NUMPAD
+                    </div>
+
                     <AnimatedEye open={showIcons} onClick={() => setShowIcons(!showIcons)} />
                     <button onClick={handleReset} style={{ background: '#d32f2f', border: 'none', color: '#fff', fontSize: '9px', padding: '2px 6px', borderRadius: '3px', cursor: 'pointer', opacity: 0.9, fontWeight: 'bold' }} title="Fix frozen connection">RESET VISCA</button>
                 </div>
@@ -1093,6 +1378,7 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                                         onPointerMove={handleManchePointerMove}
                                         onPointerUp={handleManchePointerUp}
                                         onPointerCancel={handleManchePointerUp}
+                                        onDoubleClick={handleHome}
                                         style={{
                                             ...ptzStyle('manche', {
                                                 background: isDraggingManche
@@ -1112,15 +1398,17 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                                                     : (btnOpacity > 0 ? `0 2px 5px rgba(0,0,0,${(btnOpacity / 100) * 0.3})` : 'none')
                                             }),
                                         }}
-                                        title="Manche PTZ: Clique e arraste em 360° para movimentar a câmera com velocidade proporcional"
+                                        title="Manche PTZ: Clique e arraste em 360° ou use teclado numérico (8,2,4,6,7,9,1,3). Duplo clique ou tecla 5 para Centralizar."
                                     >
-                                        {/* Subtle Center Guide Dot */}
+                                        {/* Subtle Center Guide Dot / Home Indicator */}
                                         <div style={{
                                             position: 'absolute',
-                                            width: '6px',
-                                            height: '6px',
+                                            width: activeBtn === 'home' ? '12px' : '6px',
+                                            height: activeBtn === 'home' ? '12px' : '6px',
                                             borderRadius: '50%',
-                                            background: isDraggingManche ? 'rgba(100,181,246,0.6)' : 'rgba(255,255,255,0.3)',
+                                            background: activeBtn === 'home' ? '#00e5ff' : (isDraggingManche ? 'rgba(100,181,246,0.6)' : 'rgba(255,255,255,0.3)'),
+                                            boxShadow: activeBtn === 'home' ? '0 0 12px #00e5ff, 0 0 20px #00e5ff' : 'none',
+                                            transition: 'all 0.2s ease',
                                             pointerEvents: 'none'
                                         }} />
 
@@ -1317,12 +1605,22 @@ const PTZWidget = ({ id }: PTZWidgetProps) => {
                                     animation: saveMode ? 'pulse 1s infinite' : 'none',
                                     cursor: 'pointer'
                                 }}
-                                title={saveMode ? "SALVAR Ativo!" : "Salvar Posição"}
+                                title={saveMode ? "SALVAR Ativo! (Ou use Shift+1..9)" : "Salvar Posição (Ou use Shift+1..9)"}
                             >
                                 <Save size={14} strokeWidth={2.5} />
                             </button>
-                            <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px' }}>
-                                {[1, 2, 3, 4].map(i => <PresetBtn key={i} num={i} saveMode={saveMode} opacity={btnOpacity} onClick={() => handlePreset(i)} />)}
+                            <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(8, 1fr)', gap: '3px' }}>
+                                {[1, 2, 3, 4, 5, 6, 7, 8].map(i => (
+                                    <PresetBtn
+                                        key={i}
+                                        num={i}
+                                        saveMode={saveMode}
+                                        opacity={btnOpacity}
+                                        isHotActive={activePresetPill?.id === i}
+                                        hotMode={activePresetPill?.id === i ? activePresetPill.mode : null}
+                                        onClick={() => handlePreset(i)}
+                                    />
+                                ))}
                             </div>
                         </div>
                     </div>
@@ -1869,32 +2167,37 @@ const StepControl = ({ label, onUp, onDown }: any) => {
     );
 };
 
-const PresetBtn = ({ num, saveMode, onClick, opacity = 50 }: any) => {
+const PresetBtn = ({ num, saveMode, onClick, opacity = 50, isHotActive = false, hotMode = null }: any) => {
     const [p, setP] = useState(false);
     const alpha = opacity / 100;
     const blurAmount = Math.min(4, Math.round(alpha * 4));
+    const isLit = p || isHotActive;
+    const isStore = saveMode || hotMode === 'store';
+
     return (
         <button onClick={() => { setP(true); onClick(); setTimeout(() => setP(false), 400); }}
             style={{
-                background: p
-                    ? '#ffffff'
+                background: isLit
+                    ? (isStore ? '#e53935' : '#ffffff')
                     : (saveMode ? `rgba(211, 47, 47, ${Math.max(0.8, alpha)})` : (alpha > 0 ? `rgba(45, 45, 45, ${alpha})` : 'transparent')),
-                color: p ? '#000' : '#ffffff',
-                border: p
-                    ? '1px solid #fff'
+                color: isLit ? (isStore ? '#ffffff' : '#000000') : '#ffffff',
+                border: isLit
+                    ? `1px solid ${isStore ? '#ff8a80' : '#ffffff'}`
                     : (alpha > 0 ? `1px solid rgba(255, 255, 255, ${alpha * 0.25 + 0.12})` : '1px solid transparent'),
                 borderRadius: '3px',
-                padding: '8px 0',
+                padding: '7px 0',
                 fontSize: '11px',
                 cursor: 'pointer',
                 fontWeight: 'bold',
                 backdropFilter: blurAmount > 0 ? `blur(${blurAmount}px)` : 'none',
                 filter: 'drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85))',
                 transition: 'all 0.15s ease',
-                transform: p ? 'scale(0.93)' : 'scale(1)',
-                boxShadow: p ? '0 0 12px rgba(255,255,255,0.6)' : (alpha > 0 ? `0 2px 4px rgba(0,0,0,${alpha * 0.3})` : 'none')
+                transform: isLit ? 'scale(0.93)' : 'scale(1)',
+                boxShadow: isLit
+                    ? (isStore ? '0 0 12px rgba(229,57,53,0.9)' : '0 0 12px rgba(255,255,255,0.7)')
+                    : (alpha > 0 ? `0 2px 4px rgba(0,0,0,${alpha * 0.3})` : 'none')
             }}
-            title={saveMode ? `GRAVAR ${num}` : `Preset ${num}`}>
+            title={saveMode ? `GRAVAR ${num} (Shift+${num})` : `Posição ${num} (Ctrl+${num})`}>
             {num}
         </button>
     );
